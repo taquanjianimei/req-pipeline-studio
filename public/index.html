@@ -105,6 +105,7 @@
             <button id="btnCopyAgyPrompt" class="btn btn-ghost btn-sm">📋 复制触发口令</button>
             <button id="btnCopyContext" class="btn btn-secondary">📋 复制给 Gemini (00-context)</button>
             <button id="btnTogglePrd" class="btn btn-secondary">🚦 切换 PRD 状态</button>
+            <button id="btnToggleOverview" class="btn btn-ghost btn-sm" type="button" aria-expanded="true" title="收起/展开顶部步骤与流水线概览">▾ 收起概览</button>
           </div>
         </div>
 
@@ -195,7 +196,22 @@
 
         <!-- Tab 2: Tasks & dsh Runner -->
         <section class="tab-panel" id="tab-tasks">
-          <div class="runner-controls">
+          <div id="runnerConfigPanel" class="collapsible-panel">
+            <div class="collapsible-header">
+              <div class="collapsible-title-group">
+                <button type="button" class="collapsible-toggle" data-collapse-target="runnerConfigPanel" aria-expanded="true">
+                  <span class="collapse-arrow">▾</span>
+                  <span>⚙ 运行参数与模型配置</span>
+                </button>
+                <span id="runnerConfigSummary" class="collapsible-summary"></span>
+              </div>
+              <div class="collapsible-actions">
+                <button id="btnSaveReqConfig" type="button" class="btn btn-secondary btn-sm" title="将当前模型与思考等级保存为当前需求的默认配置">💾 保存默认配置</button>
+                <button id="btnNewTask" class="btn btn-secondary btn-sm">+ 新建任务书</button>
+              </div>
+            </div>
+            <div class="collapsible-body">
+              <div class="runner-controls">
             <div class="control-group">
               <label for="runProvider">模型通道</label>
               <select id="runProvider" class="select">
@@ -207,7 +223,11 @@
             </div>
             <div class="control-group">
               <label for="runDshModel">dsh 模型</label>
-              <input id="runDshModel" class="input config-input" list="dshModelSuggestionsRun" placeholder="留空沿用默认" autocomplete="off" />
+              <select id="runDshModel" class="select">
+                <option value="">跟随通道默认</option>
+                <option value="__custom__">自定义模型...</option>
+              </select>
+              <input id="runDshModelCustom" class="input provider-custom-input hidden" placeholder="输入自定义模型 ID" autocomplete="off" />
             </div>
             <div class="control-group">
               <label for="runDshEffort">dsh 思考等级</label>
@@ -291,12 +311,24 @@
                 <option value="">默认 (agy)</option>
               </select>
             </div>
-            <button id="btnSaveReqConfig" type="button" class="btn btn-secondary" title="将当前模型与思考等级保存为当前需求的默认配置">💾 保存默认配置</button>
-            <div class="control-spacer"></div>
-            <button id="btnNewTask" class="btn btn-secondary">+ 新建任务书</button>
+              </div>
+            </div>
           </div>
 
-          <div id="taskCards" class="task-cards"></div>
+          <div id="taskCardsPanel" class="collapsible-panel">
+            <div class="collapsible-header">
+              <div class="collapsible-title-group">
+                <button type="button" class="collapsible-toggle" data-collapse-target="taskCardsPanel" aria-expanded="true">
+                  <span class="collapse-arrow">▾</span>
+                  <span>🤖 子任务列表</span>
+                </button>
+                <span id="taskCardsSummary" class="collapsible-summary"></span>
+              </div>
+            </div>
+            <div class="collapsible-body">
+              <div id="taskCards" class="task-cards"></div>
+            </div>
+          </div>
 
           <div id="consoleBox" class="console-box">
             <div class="console-header">
@@ -319,48 +351,69 @@
 
         <!-- Tab 3: Git & Logs -->
         <section class="tab-panel" id="tab-git">
-          <div class="git-grid">
-            <div class="panel-card">
-              <div class="panel-card-header">
-                <span>Git 工作区状态 (<code>git status --short</code>)</span>
+          <div id="gitStatusPanel" class="collapsible-panel">
+            <div class="collapsible-header">
+              <div class="collapsible-title-group">
+                <button type="button" class="collapsible-toggle" data-collapse-target="gitStatusPanel" aria-expanded="true">
+                  <span class="collapse-arrow">▾</span>
+                  <span>📂 Git 工作区状态与行尾检查</span>
+                </button>
+              </div>
+              <div class="collapsible-actions">
                 <button id="btnRefreshGit" class="btn btn-ghost btn-sm">↻ 刷新</button>
               </div>
-              <pre id="gitStatusPre" class="pre-box">-</pre>
             </div>
-            <div class="panel-card">
-              <div class="panel-card-header">
-                <span>行尾纯净度检查 (<code>git diff --ignore-cr-at-eol --stat</code>)</span>
+            <div class="collapsible-body">
+              <div class="git-grid">
+                <div class="panel-card">
+                  <div class="panel-card-header">
+                    <span>Git 工作区状态 (<code>git status --short</code>)</span>
+                  </div>
+                  <pre id="gitStatusPre" class="pre-box">-</pre>
+                </div>
+                <div class="panel-card">
+                  <div class="panel-card-header">
+                    <span>行尾纯净度检查 (<code>git diff --ignore-cr-at-eol --stat</code>)</span>
+                  </div>
+                  <pre id="gitDiffPre" class="pre-box">-</pre>
+                </div>
               </div>
-              <pre id="gitDiffPre" class="pre-box">-</pre>
             </div>
           </div>
 
-          <div id="diffReviewCard" class="panel-card mt-16">
+          <div id="diffReviewCard" class="panel-card collapsible-panel">
             <div class="panel-card-header">
-              <span>🔎 行级 Diff 审查与批注回流（点击代码行添加批注）</span>
-              <div class="panel-card-actions">
+              <div class="collapsible-title-group">
+                <button type="button" class="collapsible-toggle" data-collapse-target="diffReviewCard" aria-expanded="true">
+                  <span class="collapse-arrow">▾</span>
+                  <span>🔎 行级 Diff 审查与批注回流（点击代码行添加批注）</span>
+                </button>
                 <span id="diffSummaryMeta" class="console-meta">未加载</span>
+              </div>
+              <div class="panel-card-actions">
                 <button id="btnRefreshUnifiedDiff" class="btn btn-ghost btn-sm" type="button">↻ 加载 Diff</button>
               </div>
             </div>
-            <div id="diffAnnotationsBar" class="diff-annotations-bar hidden">
-              <div class="diff-annotations-top">
-                <span id="diffAnnotationsCount" class="badge badge-ready">0 条批注</span>
-                <div class="diff-annotations-actions">
-                  <select id="diffReworkTaskSelect" class="select select-sm"></select>
-                  <button id="btnSendDiffAnnotations" class="btn btn-primary btn-sm" type="button">📨 发送批注给子任务返工</button>
-                  <button id="btnCopyDiffAnnotations" class="btn btn-ghost btn-sm" type="button">📋 复制批注</button>
-                  <button id="btnClearDiffAnnotations" class="btn btn-ghost btn-sm" type="button">清空</button>
+            <div class="collapsible-body">
+              <div id="diffAnnotationsBar" class="diff-annotations-bar hidden">
+                <div class="diff-annotations-top">
+                  <span id="diffAnnotationsCount" class="badge badge-ready">0 条批注</span>
+                  <div class="diff-annotations-actions">
+                    <select id="diffReworkTaskSelect" class="select select-sm"></select>
+                    <button id="btnSendDiffAnnotations" class="btn btn-primary btn-sm" type="button">📨 发送批注给子任务返工</button>
+                    <button id="btnCopyDiffAnnotations" class="btn btn-ghost btn-sm" type="button">📋 复制批注</button>
+                    <button id="btnClearDiffAnnotations" class="btn btn-ghost btn-sm" type="button">清空</button>
+                  </div>
                 </div>
+                <div id="diffAnnotationsList" class="diff-annotations-list"></div>
               </div>
-              <div id="diffAnnotationsList" class="diff-annotations-list"></div>
-            </div>
-            <div id="diffViewerBody" class="diff-viewer-body">
-              <div class="empty-hint">点击「↻ 加载 Diff」查看当前工作区的完整行级改动</div>
+              <div id="diffViewerBody" class="diff-viewer-body">
+                <div class="empty-hint">点击「↻ 加载 Diff」查看当前工作区的完整行级改动</div>
+              </div>
             </div>
           </div>
 
-          <div id="historyLogCard" class="panel-card mt-16">
+          <div id="historyLogCard" class="panel-card">
             <div class="panel-card-header">
               <span>历史运行日志 (<code>runs/*.jsonl</code> / <code>*.err.log</code>)</span>
               <div class="panel-card-actions">
@@ -452,7 +505,11 @@
               </div>
               <div class="advanced-field">
                 <label class="field-label" for="inputNewDshModel">dsh 模型</label>
-                <input id="inputNewDshModel" class="input" list="dshModelSuggestionsNew" placeholder="例如：DeepSeek-V4.1-Flash" autocomplete="off" />
+                <select id="inputNewDshModel" class="select">
+                  <option value="">跟随通道默认</option>
+                  <option value="__custom__">自定义模型...</option>
+                </select>
+                <input id="inputNewDshModelCustom" class="input provider-custom-input hidden" placeholder="输入自定义模型 ID" autocomplete="off" />
               </div>
               <div class="advanced-field">
                 <label class="field-label" for="inputNewDshEffort">dsh 思考等级</label>
@@ -515,7 +572,11 @@
             </div>
             <div class="advanced-field">
               <label class="field-label" for="inputTaskDshModel">dsh 模型</label>
-              <input id="inputTaskDshModel" class="input" list="dshModelSuggestionsTaskNew" placeholder="留空继承需求默认" autocomplete="off" />
+              <select id="inputTaskDshModel" class="select">
+                <option value="">继承需求默认</option>
+                <option value="__custom__">自定义模型...</option>
+              </select>
+              <input id="inputTaskDshModelCustom" class="input provider-custom-input hidden" placeholder="输入自定义模型 ID" autocomplete="off" />
             </div>
             <div class="advanced-field">
               <label class="field-label" for="inputTaskDshEffort">dsh 思考等级</label>
@@ -562,7 +623,11 @@
           </div>
           <div class="advanced-field">
             <label class="field-label" for="editTaskDshModel">dsh 模型</label>
-            <input id="editTaskDshModel" class="input" list="dshModelSuggestionsTaskEdit" placeholder="留空继承需求默认" autocomplete="off" />
+            <select id="editTaskDshModel" class="select">
+              <option value="">继承需求默认</option>
+              <option value="__custom__">自定义模型...</option>
+            </select>
+            <input id="editTaskDshModelCustom" class="input provider-custom-input hidden" placeholder="输入自定义模型 ID" autocomplete="off" />
           </div>
           <div class="advanced-field">
             <label class="field-label" for="editTaskDshEffort">dsh 思考等级</label>
@@ -622,6 +687,70 @@
         </div>
         <div id="providerList" class="provider-list"></div>
 
+        <div class="dsh-channels-section mt-16">
+          <div class="dsh-channels-header">
+            <div>
+              <strong>🛠 dsh 内置通道配置（compc / wb / 自定义通道）</strong>
+              <div class="field-hint" style="margin-top:2px">配置各通道的 API Key、接口地址与可用模型；保存后自动注入 dsh 运行环境。</div>
+            </div>
+            <button id="btnRefreshDshChannels" class="btn btn-ghost btn-sm" type="button">↻ 刷新状态与模型</button>
+          </div>
+          <div id="dshChannelList" class="dsh-channel-list mt-12"></div>
+
+          <details id="addDshChannelDetails" class="mt-12">
+            <summary class="field-label" style="cursor:pointer">+ 新增 dsh 通道</summary>
+            <div class="custom-provider-form dsh-new-channel-form mt-12">
+              <div class="form-row-2">
+                <div>
+                  <label class="field-label">Provider ID（通道标识）</label>
+                  <input id="inputNewChannelName" class="input" placeholder="acme-gateway" />
+                </div>
+                <div>
+                  <label class="field-label">显示名称</label>
+                  <input id="inputNewChannelDisplayName" class="input" placeholder="例如 DeepSeek 官方 / 中转站" />
+                </div>
+              </div>
+              <div class="form-row-2 mt-12">
+                <div>
+                  <label class="field-label">API 地址 (baseURL)</label>
+                  <input id="inputNewChannelBaseUrl" class="input" placeholder="https://gateway.example/v1" />
+                </div>
+                <div>
+                  <label class="field-label">API 协议</label>
+                  <select id="inputNewChannelProtocol" class="select">
+                    <option value="openai-chat">OpenAI Chat Completions</option>
+                    <option value="openai-responses">OpenAI Responses</option>
+                    <option value="anthropic">Anthropic Messages</option>
+                    <option value="gemini">Google Gemini</option>
+                  </select>
+                </div>
+              </div>
+              <div class="form-row-2 mt-12">
+                <div>
+                  <label class="field-label">API 密钥</label>
+                  <div class="dsh-key-input-wrap">
+                    <input id="inputNewChannelApiKey" type="password" class="input" placeholder="输入 API 密钥" autocomplete="off" />
+                    <button id="btnToggleNewChannelKey" class="btn btn-ghost btn-sm" type="button" title="显示/隐藏">👁</button>
+                  </div>
+                </div>
+                <div>
+                  <label class="field-label">环境变量名（可选）</label>
+                  <input id="inputNewChannelApiKeyEnv" class="input" placeholder="默认按 ID 生成，如 ACME_GATEWAY_API_KEY" />
+                </div>
+              </div>
+              <div class="dsh-model-catalog-head mt-12">
+                <label class="field-label" style="margin:0">模型目录（可点击下方获取的模型加入，或手动逗号分隔填写）</label>
+                <button id="btnProbeNewChannelModels" class="btn btn-ghost btn-sm" type="button">↻ 获取可用模型</button>
+              </div>
+              <div id="newChannelProbedModels" class="dsh-model-chips empty">点击「↻ 获取可用模型」从接口拉取，或直接在下方输入模型 ID</div>
+              <input id="inputNewChannelModels" class="input mt-8" placeholder="deepseek-chat, deepseek-reasoner" />
+              <div class="mt-12" style="display:flex;justify-content:flex-end;">
+                <button id="btnAddDshChannel" class="btn btn-primary btn-sm" type="button">保存新增通道</button>
+              </div>
+            </div>
+          </details>
+        </div>
+
         <details id="addCustomProviderDetails" class="mt-16">
           <summary class="field-label" style="cursor:pointer">+ 注册自定义 CLI 适配器</summary>
           <div class="custom-provider-form mt-12">
@@ -666,10 +795,6 @@
     <option value="gemini-4-neon"></option>
     <option value="gemini-4-hydrogen"></option>
   </datalist>
-  <datalist id="dshModelSuggestionsRun"></datalist>
-  <datalist id="dshModelSuggestionsNew"></datalist>
-  <datalist id="dshModelSuggestionsTaskNew"></datalist>
-  <datalist id="dshModelSuggestionsTaskEdit"></datalist>
 
   <div id="toastContainer" class="toast-container"></div>
 

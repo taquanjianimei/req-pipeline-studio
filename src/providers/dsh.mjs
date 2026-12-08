@@ -3,7 +3,9 @@ import fsSync from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import {
+  CONFIG_FILE,
   DSH_CANDIDATES,
+  DSH_DEFAULT_CHANNELS,
   DSH_HARD_TIMEOUT_DEFAULT,
   DSH_HARD_TIMEOUT_MAX,
   DSH_IDLE_TIMEOUT_DEFAULT,
@@ -58,23 +60,220 @@ function parseDshProvidersFromPatch(text) {
   return providers;
 }
 
+function invalidateDshModelsCache() {
+  dshModelsCache = { expiresAt: 0, value: null };
+}
+
+function maskApiKey(key) {
+  const raw = typeof key === 'string' ? key.trim() : '';
+  if (!raw) return '';
+  if (raw.length <= 8) return '****';
+  return `${raw.slice(0, 4)}****${raw.slice(-4)}`;
+}
+
+function loadDshChannelOverridesSync() {
+  try {
+    const raw = fsSync.readFileSync(CONFIG_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.dshChannels === 'object' && !Array.isArray(parsed.dshChannels)) {
+      return parsed.dshChannels;
+    }
+  } catch {
+    // ignore missing or malformed config
+  }
+  return {};
+}
+
+const DSH_CHANNEL_PROTOCOLS = new Set(['openai-chat', 'openai-responses', 'anthropic', 'gemini']);
+
+function resolveDshChannelsConfigSync() {
+  const merged = {};
+  for (const [name, def] of Object.entries(DSH_DEFAULT_CHANNELS)) {
+    merged[name] = {
+      displayName: def.displayName || name,
+      protocol: def.protocol || 'openai-chat',
+      baseURL: def.baseURL || '',
+      apiKeyEnv: def.apiKeyEnv || '',
+      apiKey: '',
+      models: [...(def.models || [])],
+    };
+  }
+  try {
+    const patchText = fsSync.readFileSync(HEADLESS_PATCH, 'utf8');
+    const fromPatch = parseDshProvidersFromPatch(patchText);
+    for (const [name, p] of Object.entries(fromPatch)) {
+      if (!merged[name]) {
+        merged[name] = { baseURL: '', apiKeyEnv: '', apiKey: '', models: [] };
+      }
+      if (p.baseURL) merged[name].baseURL = p.baseURL;
+      if (p.apiKeyEnv) merged[name].apiKeyEnv = p.apiKeyEnv;
+      if (Array.isArray(p.models) && p.models.length) merged[name].models = [...p.models];
+    }
+  } catch {
+    // 配置缺失时退回内置默认
+  }
+  for (const [name, models] of Object.entries(DSH_PROVIDER_MODELS)) {
+    if (!merged[name]) merged[name] = { baseURL: '', apiKeyEnv: '', apiKey: '', models: [] };
+    if (!merged[name].models.length) merged[name].models = [...models];
+  }
+  const overrides = loadDshChannelOverridesSync();
+  for (const [name, ov] of Object.entries(overrides)) {
+    if (!ov || typeof ov !== 'object') continue;
+    if (!merged[name]) {
+      merged[name] = {
+        displayName: name,
+        protocol: 'openai-chat',
+        baseURL: '',
+        apiKeyEnv: `${name.replace(/[^A-Za-z0-9]+/g, '_').toUpperCase()}_API_KEY`,
+        apiKey: '',
+        models: [],
+      };
+    }
+    if (typeof ov.displayName === 'string' && ov.displayName.trim()) merged[name].displayName = ov.displayName.trim();
+    if (typeof ov.protocol === 'string' && DSH_CHANNEL_PROTOCOLS.has(ov.protocol.trim())) merged[name].protocol = ov.protocol.trim();
+    if (typeof ov.baseURL === 'string' && ov.baseURL.trim()) merged[name].baseURL = ov.baseURL.trim();
+    if (typeof ov.apiKeyEnv === 'string' && ov.apiKeyEnv.trim()) merged[name].apiKeyEnv = ov.apiKeyEnv.trim();
+    if (typeof ov.apiKey === 'string' && ov.apiKey.trim()) merged[name].apiKey = ov.apiKey.trim();
+    if (Array.isArray(ov.models) && ov.models.length) {
+      merged[name].models = [...new Set(ov.models.map((m) => String(m || '').trim()).filter(Boolean))];
+    }
+  }
+  return merged;
+}
+
+function normalizeChannelModelsInput(modelsInput) {
+  if (Array.isArray(modelsInput)) {
+    return [...new Set(modelsInput.map((m) => String(m || '').trim()).filter(Boolean))];
+  }
+  if (typeof modelsInput === 'string') {
+    return [...new Set(modelsInput.split(/[,，\r\n]+/).map((m) => m.trim()).filter(Boolean))];
+  }
+  return null;
+}
+
+function validateDshChannelUpdate(body = {}) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw createHttpError(400, '请求体必须是 JSON 对象');
+  }
+  const channel = typeof body.channel === 'string' ? body.channel.trim() : '';
+  if (!channel || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(channel)) {
+    throw createHttpError(400, '通道名称仅支持字母、数字、点、下划线和短横线');
+  }
+  const result = { channel };
+  if (body.displayName !== undefined) {
+    result.displayName = typeof body.displayName === 'string' ? body.displayName.trim().slice(0, 80) : '';
+  }
+  if (body.protocol !== undefined) {
+    const proto = typeof body.protocol === 'string' ? body.protocol.trim() : '';
+    if (proto && !DSH_CHANNEL_PROTOCOLS.has(proto)) {
+      throw createHttpError(400, 'protocol 仅支持 openai-chat / openai-responses / anthropic / gemini');
+    }
+    if (proto) result.protocol = proto;
+  }
+  if (body.baseURL !== undefined) {
+    const rawUrl = typeof body.baseURL === 'string' ? body.baseURL.trim() : '';
+    if (rawUrl) {
+      let parsed;
+      try {
+        parsed = new URL(rawUrl);
+      } catch {
+        throw createHttpError(400, 'baseURL 必须是合法的 http/https 地址');
+      }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw createHttpError(400, 'baseURL 仅支持 http/https 协议');
+      }
+    }
+    result.baseURL = rawUrl;
+  }
+  if (body.apiKeyEnv !== undefined) {
+    const envName = typeof body.apiKeyEnv === 'string' ? body.apiKeyEnv.trim() : '';
+    if (envName && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(envName)) {
+      throw createHttpError(400, 'apiKeyEnv 必须是合法的环境变量名（字母或下划线开头）');
+    }
+    result.apiKeyEnv = envName;
+  }
+  if (body.clearApiKey === true) {
+    result.clearApiKey = true;
+  } else if (typeof body.apiKey === 'string' && body.apiKey.trim()) {
+    result.apiKey = body.apiKey.trim();
+  }
+  if (body.models !== undefined) {
+    const models = normalizeChannelModelsInput(body.models);
+    if (models !== null) result.models = models;
+  }
+  return result;
+}
+
+function parseEndpointHostPort(baseURL) {
+  if (!baseURL) return null;
+  try {
+    const u = new URL(baseURL);
+    const port = u.port ? Number(u.port) : (u.protocol === 'https:' ? 443 : 80);
+    if (!u.hostname || !Number.isInteger(port) || port <= 0) return null;
+    return { host: u.hostname, port, endpoint: `${u.hostname}:${port}` };
+  } catch {
+    return null;
+  }
+}
+
+async function probeDshChannelsHealth() {
+  const configured = resolveDshChannelsConfigSync();
+  const entries = await Promise.all(Object.entries(configured).map(async ([name, ch]) => {
+    const ep = parseEndpointHostPort(ch.baseURL);
+    const reachable = ep ? await probeTcpPort(ep.host, ep.port, name === 'wb' ? 600 : 900) : false;
+    const effectiveKey = ch.apiKey || (ch.apiKeyEnv ? process.env[ch.apiKeyEnv] || '' : '');
+    return [name, {
+      provider: name,
+      displayName: ch.displayName || name,
+      protocol: ch.protocol || 'openai-chat',
+      model: ch.models[0] || '',
+      models: [...ch.models],
+      baseURL: ch.baseURL || '',
+      apiKeyEnv: ch.apiKeyEnv || '',
+      hasApiKey: Boolean(effectiveKey),
+      apiKeyMasked: maskApiKey(effectiveKey),
+      apiKeySource: ch.apiKey ? 'panel' : (ch.apiKeyEnv && process.env[ch.apiKeyEnv] ? 'env' : 'none'),
+      endpoint: ep ? ep.endpoint : (ch.baseURL || '-'),
+      reachable,
+      isDefault: name === 'compc',
+    }];
+  }));
+  return Object.fromEntries(entries);
+}
+
 async function fetchRemoteModelIds(provider) {
   if (!provider.baseURL) return { ids: [], error: 'no_base_url' };
   const base = provider.baseURL.replace(/\/+$/, '');
-  const urls = /\/v\d+$/.test(base) ? [`${base}/models`] : [`${base}/models`, `${base}/v1/models`];
+  const protocol = provider.protocol || 'openai-chat';
+  const key = provider.apiKey || (provider.apiKeyEnv ? process.env[provider.apiKeyEnv] : '');
   const headers = {};
-  const key = provider.apiKeyEnv ? process.env[provider.apiKeyEnv] : '';
-  if (key) headers.Authorization = `Bearer ${key}`;
+  let urls;
+
+  if (protocol === 'anthropic') {
+    urls = /\/v\d+$/.test(base) ? [`${base}/models`] : [`${base}/v1/models`, `${base}/models`];
+    if (key) headers['x-api-key'] = key;
+    headers['anthropic-version'] = '2023-06-01';
+  } else if (protocol === 'gemini') {
+    const rawUrls = /\/v\d+(beta)?$/.test(base) ? [`${base}/models`] : [`${base}/v1beta/models`, `${base}/models`];
+    urls = key ? rawUrls.map((u) => `${u}?key=${encodeURIComponent(key)}`) : rawUrls;
+  } else {
+    urls = /\/v\d+$/.test(base) ? [`${base}/models`] : [`${base}/models`, `${base}/v1/models`];
+    if (key) headers.Authorization = `Bearer ${key}`;
+  }
+
   let error = '';
   for (const url of urls) {
     try {
-      const res = await fetch(url, { headers, signal: AbortSignal.timeout(2500) });
+      const res = await fetch(url, { headers, signal: AbortSignal.timeout(3000) });
       if (res.status === 401 || res.status === 403) { error = key ? `auth_rejected(${res.status})` : `missing_api_key(${provider.apiKeyEnv || 'unknown'})`; continue; }
       if (!res.ok) { error = error || `http_${res.status}`; continue; }
       const json = await res.json();
       const list = Array.isArray(json?.data) ? json.data : Array.isArray(json?.models) ? json.models : [];
-      const ids = list.map((m) => (typeof m === 'string' ? m : m?.id || m?.name)).filter(Boolean).map(String);
-      if (ids.length) return { ids, error: '' };
+      const ids = list
+        .map((m) => (typeof m === 'string' ? m : m?.id || (typeof m?.name === 'string' ? m.name.replace(/^models\//, '') : '')))
+        .filter(Boolean)
+        .map(String);
+      if (ids.length) return { ids: [...new Set(ids)], error: '' };
     } catch { error = error || 'unreachable'; }
   }
   return { ids: [], error: error || 'empty' };
@@ -83,18 +282,22 @@ async function fetchRemoteModelIds(provider) {
 async function getDshModels({ refresh = false } = {}) {
   const now = Date.now();
   if (!refresh && dshModelsCache.value && dshModelsCache.expiresAt > now) return dshModelsCache.value;
-  let configured = {};
-  try {
-    configured = parseDshProvidersFromPatch(await fs.readFile(HEADLESS_PATCH, 'utf8'));
-  } catch { /* 配置缺失时退回内置默认 */ }
-  for (const [name, models] of Object.entries(DSH_PROVIDER_MODELS)) {
-    if (!configured[name]) configured[name] = { baseURL: '', apiKeyEnv: '', models: [] };
-    if (!configured[name].models.length) configured[name].models = [...models];
-  }
+  const configured = resolveDshChannelsConfigSync();
   const entries = await Promise.all(Object.entries(configured).map(async ([name, p]) => {
     const { ids: remote, error } = await fetchRemoteModelIds(p);
     const models = [...new Set([...p.models, ...remote])];
-    return [name, { models, configured: p.models, remoteCount: remote.length, remoteError: remote.length ? '' : error }];
+    const effectiveKey = p.apiKey || (p.apiKeyEnv ? process.env[p.apiKeyEnv] || '' : '');
+    return [name, {
+      models,
+      configured: p.models,
+      baseURL: p.baseURL || '',
+      apiKeyEnv: p.apiKeyEnv || '',
+      hasApiKey: Boolean(effectiveKey),
+      apiKeyMasked: maskApiKey(effectiveKey),
+      apiKeySource: p.apiKey ? 'panel' : (p.apiKeyEnv && process.env[p.apiKeyEnv] ? 'env' : 'none'),
+      remoteCount: remote.length,
+      remoteError: remote.length ? '' : error,
+    }];
   }));
   const value = { providers: Object.fromEntries(entries) };
   dshModelsCache = { value, expiresAt: Date.now() + DSH_MODELS_CACHE_TTL_MS };
@@ -247,6 +450,12 @@ function buildDshEnv(dshEffort = '') {
     PAGER: 'cat',
     NO_COLOR: '1',
   };
+  const channels = resolveDshChannelsConfigSync();
+  for (const ch of Object.values(channels)) {
+    if (ch?.apiKey && ch?.apiKeyEnv) {
+      env[ch.apiKeyEnv] = ch.apiKey;
+    }
+  }
   if (dshEffort) env.DSH_REASONING_EFFORT = dshEffort;
   else delete env.DSH_REASONING_EFFORT;
   return env;
@@ -450,31 +659,13 @@ export class DshProvider extends BaseAgentProvider {
 
   async health() {
     const dshPath = resolveDshExecutable();
-    const [wbOnline, compcOnline] = await Promise.all([
-      probeTcpPort('127.0.0.1', 8788, 600),
-      probeTcpPort('172.31.184.162', 38080, 900),
-    ]);
+    const channels = await probeDshChannelsHealth();
     return {
       available: Boolean(dshPath),
       binPath: dshPath,
       version: null,
       error: dshPath ? null : '未找到 dsh 可执行文件',
-      channels: {
-        compc: {
-          provider: 'compc',
-          model: 'DeepSeek-V4.1-Flash',
-          endpoint: '172.31.184.162:38080',
-          reachable: compcOnline,
-          isDefault: true,
-        },
-        wb: {
-          provider: 'wb',
-          model: 'deepseek-v4.1-flash',
-          endpoint: '127.0.0.1:8788',
-          reachable: wbOnline,
-          isDefault: false,
-        },
-      },
+      channels,
     };
   }
 
@@ -496,6 +687,10 @@ export {
   parseDshProvidersFromPatch,
   fetchRemoteModelIds,
   getDshModels,
+  invalidateDshModelsCache,
+  resolveDshChannelsConfigSync,
+  validateDshChannelUpdate,
+  probeDshChannelsHealth,
   summarizeJsonlLine,
   extractJsonlSessionId,
   buildWrapUpFeedback,

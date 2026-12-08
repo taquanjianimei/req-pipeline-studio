@@ -94,32 +94,36 @@ async function copyText(text, label = '内容') {
 
 /* ==================== Health & Workspaces ==================== */
 
-async function loadHealth() {
+async function loadHealth(refresh = false) {
   try {
-    const h = await api('/api/health');
+    const h = await api(`/api/health${refresh ? '?refresh=1' : ''}`);
     state.health = h;
     state.healthError = false;
     if (h.pid) state.serverInstance = { ...state.serverInstance, pid: Number(h.pid) || 0 };
-    const compc = h.channels.compc;
-    const wb = h.channels.wb;
+    const channels = h.channels || h.dsh?.channels || {};
+    const channelSummary = Object.entries(channels)
+      .map(([name, ch]) => `${name}${ch?.reachable ? '✓' : '·'}`)
+      .join(' ');
+    const channelTooltip = Object.entries(channels)
+      .map(([name, ch]) => `${name}: ${ch?.reachable ? '在线' : '离线'} (${ch?.endpoint || '-'})`)
+      .join('\n');
     const dshOk = Boolean(h.dshPath);
+    const dshTitle = [h.dshPath || '未找到 dsh.cmd', channelTooltip].filter(Boolean).join('\n');
     const agy = h.agy || {};
     const agyOk = agy.available === true;
     const agyTitle = agyOk ? (agy.binPath || '已定位 agy') : (agy.error || '未检测到 agy');
     $('healthBar').innerHTML = `
-      <span class="pill ${dshOk ? 'pill-ok' : 'pill-warn'}" title="${escapeHtml(h.dshPath || '未找到 dsh.cmd')}">
-        dsh: ${dshOk ? '就绪' : '未定位'}
+      <span id="pillDshHealth" class="pill ${dshOk ? 'pill-ok' : 'pill-warn'} pill-clickable" title="${escapeHtml(dshTitle)}">
+        dsh: ${dshOk ? '就绪' : '未定位'}${channelSummary ? ` (${escapeHtml(channelSummary)})` : ''}
       </span>
       <span class="pill ${agyOk ? 'pill-ok' : 'pill-warn'}" title="${escapeHtml(agyTitle)}">
         agy: ${agyOk ? `就绪 (v${escapeHtml(agy.version || '?')})` : '未定位'}
       </span>
-      <span class="pill ${compc.reachable ? 'pill-ok' : 'pill-warn'}" title="${escapeHtml(compc.endpoint)}">
-        compc: ${compc.reachable ? '在线' : '离线'}
-      </span>
-      <span class="pill ${wb.reachable ? 'pill-ok' : 'pill-muted'}" title="${escapeHtml(wb.endpoint)}">
-        wb(8788): ${wb.reachable ? '在线' : '未启动'}
-      </span>
     `;
+    $('pillDshHealth')?.addEventListener('click', () => {
+      openModal('modalProviders');
+      void Promise.all([loadProviders({ includeHealth: true }), loadDshChannels()]);
+    });
   } catch (err) {
     state.healthError = true;
     state.health = null;
@@ -504,9 +508,12 @@ function renderTaskCards() {
   const d = state.reqDetail;
   const container = $('taskCards');
   if (!d.tasks.length) {
+    if ($('taskCardsSummary')) $('taskCardsSummary').textContent = '0 个任务';
     container.innerHTML = `<div class="empty-hint">暂无子任务书。可点击「复制触发口令」让 agy 自动拆解，或点击上方「+ 新建任务书」手动创建。</div>`;
     return;
   }
+  const passedCount = d.tasks.filter((t) => d.sessions?.[t.taskId]?.ok).length;
+  if ($('taskCardsSummary')) $('taskCardsSummary').textContent = `${d.tasks.length} 个任务 · ${passedCount} 通过`;
 
   const pipelineRunning = (state.pipeline?.status === 'running' || state.pipeline?.status === 'RESTARTING')
     && (state.pipeline.reqDir || state.activeReqDir) === state.activeReqDir;
@@ -678,28 +685,64 @@ function applyProviderControl(selectId, customInputId, value, defaultValue) {
   custom.classList.remove('hidden');
 }
 
-/* ---- 通道 → 支持模型（来自 /api/dsh/models） ---- */
+/* ---- 通道 → 支持模型下拉选择（来自 /api/dsh/models） ---- */
 const DSH_MODEL_FIELDS = [
-  { provider: ['runProvider', 'runProviderCustom'], input: 'runDshModel', list: 'dshModelSuggestionsRun', defaultProvider: 'compc' },
-  { provider: ['inputNewDshProvider', 'inputNewDshProviderCustom'], input: 'inputNewDshModel', list: 'dshModelSuggestionsNew', defaultProvider: 'compc' },
-  { provider: ['inputTaskDshProvider', 'inputTaskDshProviderCustom'], input: 'inputTaskDshModel', list: 'dshModelSuggestionsTaskNew', defaultProvider: 'compc' },
-  { provider: ['editTaskDshProvider', 'editTaskDshProviderCustom'], input: 'editTaskDshModel', list: 'dshModelSuggestionsTaskEdit', defaultProvider: 'compc' },
+  { provider: ['runProvider', 'runProviderCustom'], select: 'runDshModel', custom: 'runDshModelCustom', defaultProvider: 'compc', emptyLabel: '跟随通道默认' },
+  { provider: ['inputNewDshProvider', 'inputNewDshProviderCustom'], select: 'inputNewDshModel', custom: 'inputNewDshModelCustom', defaultProvider: 'compc', emptyLabel: '跟随通道默认' },
+  { provider: ['inputTaskDshProvider', 'inputTaskDshProviderCustom'], select: 'inputTaskDshModel', custom: 'inputTaskDshModelCustom', defaultProvider: 'compc', emptyLabel: '继承需求默认' },
+  { provider: ['editTaskDshProvider', 'editTaskDshProviderCustom'], select: 'editTaskDshModel', custom: 'editTaskDshModelCustom', defaultProvider: 'compc', emptyLabel: '继承需求默认' },
 ];
 
-function refreshDshModelListForInput(inputId) {
-  const field = DSH_MODEL_FIELDS.find((item) => item.input === inputId);
+function resolveModelControl(selectId, customInputId) {
+  const select = $(selectId);
+  if (!select) return '';
+  if (select.value !== '__custom__') return select.value.trim();
+  return $(customInputId)?.value?.trim() || '';
+}
+
+function applyModelControl(selectId, customInputId, value) {
+  const select = $(selectId);
+  const custom = $(customInputId);
+  if (!select) return;
+  const model = typeof value === 'string' ? value.trim() : '';
+  if (!model) {
+    select.value = '';
+    if (custom) { custom.value = ''; custom.classList.add('hidden'); }
+    return;
+  }
+  if (Array.from(select.options).some((o) => o.value === model && o.value !== '__custom__')) {
+    select.value = model;
+    if (custom) { custom.value = ''; custom.classList.add('hidden'); }
+    return;
+  }
+  select.value = '__custom__';
+  if (custom) { custom.value = model; custom.classList.remove('hidden'); }
+}
+
+function refreshDshModelListForInput(selectId) {
+  const field = DSH_MODEL_FIELDS.find((item) => item.select === selectId);
   if (field) refreshDshModelList(field);
 }
 
 function refreshDshModelList(field) {
+  const select = $(field.select);
+  const custom = $(field.custom);
+  if (!select) return;
+  const currentVal = resolveModelControl(field.select, field.custom);
   const providers = state.dshModels?.providers || {};
   const name = resolveProviderValue(...field.provider) || field.defaultProvider;
   const models = providers[name]?.models || [];
-  $(field.list).innerHTML = models.map((m) => `<option value="${escapeHtml(m)}"></option>`).join('');
+  select.innerHTML = [
+    `<option value="">${escapeHtml(field.emptyLabel || '跟随通道默认')}</option>`,
+    ...models.map((m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`),
+    '<option value="__custom__">自定义模型...</option>',
+  ].join('');
+  applyModelControl(field.select, field.custom, currentVal);
   const info = providers[name] || {};
-  const reasons = { missing_api_key: '未设置环境变量', auth_rejected: 'API Key 被拒绝', unreachable: '通道不可达' };
-  const warn = info.remoteError ? `（未能从通道获取完整列表：${reasons[info.remoteError.replace(/\(.*/, '')] || ''}${info.remoteError}）` : '';
-  $(field.input).title = models.length ? `${name} 支持的模型：${models.join('、')}${warn}` : warn;
+  const reasons = { missing_api_key: '未设置 API Key', auth_rejected: 'API Key 被拒绝', unreachable: '通道不可达' };
+  const warn = info.remoteError ? `（未能从通道拉取完整列表：${reasons[info.remoteError.replace(/\(.*/, '')] || info.remoteError}）` : '';
+  select.title = models.length ? `${name} 可用模型：${models.join('、')}${warn}` : warn;
+  if (custom && select.value !== '__custom__') custom.classList.add('hidden');
 }
 
 function refreshAllDshModelLists() {
@@ -710,6 +753,7 @@ function syncProviderOptions() {
   const providers = Object.keys(state.dshModels?.providers || {});
   ['runProvider', 'inputNewDshProvider', 'inputTaskDshProvider', 'editTaskDshProvider'].forEach((id) => {
     const select = $(id);
+    if (!select) return;
     const custom = Array.from(select.options).find((o) => o.value === '__custom__');
     providers.forEach((p) => {
       if (Array.from(select.options).some((o) => o.value === p)) return;
@@ -733,18 +777,21 @@ async function loadDshModels(refresh = false) {
 
 function bindDshModelInputs() {
   DSH_MODEL_FIELDS.forEach((field) => {
-    const input = $(field.input);
-    // 聚焦时清空显示以展示该通道的全部模型；未选择则恢复原值
-    let stash = null;
-    input.addEventListener('focus', () => {
+    const select = $(field.select);
+    const custom = $(field.custom);
+    select?.addEventListener('change', () => {
+      const isCustom = select.value === '__custom__';
+      custom?.classList.toggle('hidden', !isCustom);
+      if (isCustom) custom?.focus();
+      if (field.select === 'runDshModel') updateRunnerConfigSummary();
+    });
+    custom?.addEventListener('input', () => {
+      if (field.select === 'runDshModel') updateRunnerConfigSummary();
+    });
+    field.provider.forEach((id) => $(id)?.addEventListener(id === field.provider[0] ? 'change' : 'input', () => {
       refreshDshModelList(field);
-      if (input.value) { stash = input.value; input.value = ''; }
-    });
-    input.addEventListener('blur', () => {
-      if (stash !== null && !input.value) input.value = stash;
-      stash = null;
-    });
-    field.provider.forEach((id) => $(id).addEventListener(id === field.provider[0] ? 'change' : 'input', () => refreshDshModelList(field)));
+      if (field.select === 'runDshModel') updateRunnerConfigSummary();
+    }));
   });
 }
 
@@ -754,7 +801,7 @@ function readWorkbenchReqConfig() {
     agyModel: $('runAgyModel').value.trim(),
     agyEffort: $('runAgyEffort').value,
     dshProvider: resolveProviderValue('runProvider', 'runProviderCustom'),
-    dshModel: $('runDshModel').value.trim(),
+    dshModel: resolveModelControl('runDshModel', 'runDshModelCustom'),
     dshEffort: $('runDshEffort').value,
     dshIdleTimeoutSeconds: readIntInput('runIdleTimeout', DEFAULT_IDLE_TIMEOUT_SECONDS, 60, 1800),
     dshHardTimeoutSeconds: readIntInput('runHardTimeout', DEFAULT_HARD_TIMEOUT_SECONDS, 120, 5400),
@@ -783,7 +830,8 @@ function applyReqConfigToControls(reqConfig) {
   $('runAgyModel').value = cfg.agyModel || '';
   $('runAgyEffort').value = cfg.agyEffort || '';
   applyProviderControl('runProvider', 'runProviderCustom', cfg.dshProvider || '', 'compc');
-  $('runDshModel').value = cfg.dshModel || '';
+  refreshDshModelListForInput('runDshModel');
+  applyModelControl('runDshModel', 'runDshModelCustom', cfg.dshModel || '');
   $('runDshEffort').value = cfg.dshEffort || '';
   $('runIdleTimeout').value = String(cfg.dshIdleTimeoutSeconds || DEFAULT_IDLE_TIMEOUT_SECONDS);
   $('runHardTimeout').value = String(cfg.dshHardTimeoutSeconds || DEFAULT_HARD_TIMEOUT_SECONDS);
@@ -792,6 +840,7 @@ function applyReqConfigToControls(reqConfig) {
   if ($('runMaxParallelTasks')) $('runMaxParallelTasks').value = String(cfg.maxParallelTasks || 1);
   if ($('runStagePlanningProvider')) $('runStagePlanningProvider').value = cfg.stages?.planning?.provider || '';
   if ($('runStageVerifyProvider')) $('runStageVerifyProvider').value = cfg.stages?.verify?.provider || '';
+  updateRunnerConfigSummary();
 }
 
 async function saveReqConfig() {
@@ -836,7 +885,7 @@ async function saveReqConfig() {
 function resetNewTaskModelFields() {
   $('newTaskModelDetails').open = false;
   applyProviderControl('inputTaskDshProvider', 'inputTaskDshProviderCustom', '', '');
-  $('inputTaskDshModel').value = '';
+  applyModelControl('inputTaskDshModel', 'inputTaskDshModelCustom', '');
   $('inputTaskDshEffort').value = '';
   refreshDshModelListForInput('inputTaskDshModel');
 }
@@ -859,7 +908,8 @@ async function openTaskModelModal(taskId) {
   $('taskModelModalTitle').textContent = `${taskId} 子任务模型配置`;
   $('taskModelDefaultHint').textContent = `需求默认通道：${reqConfig.dshProvider || 'compc'}；模型：${reqConfig.dshModel || '跟随通道默认'}；思考等级：${reqConfig.dshEffort || '未指定'}。留空表示继承需求默认。`;
   applyProviderControl('editTaskDshProvider', 'editTaskDshProviderCustom', override.dshProvider || '', '');
-  $('editTaskDshModel').value = override.dshModel || '';
+  refreshDshModelListForInput('editTaskDshModel');
+  applyModelControl('editTaskDshModel', 'editTaskDshModelCustom', override.dshModel || '');
   $('editTaskDshEffort').value = override.dshEffort || '';
   refreshDshModelListForInput('editTaskDshModel');
   updateTaskModelModalState();
@@ -882,7 +932,7 @@ async function saveTaskModelOverride(clear = false) {
     return;
   }
   const provider = clear ? '' : resolveProviderValue('editTaskDshProvider', 'editTaskDshProviderCustom');
-  const model = clear ? '' : $('editTaskDshModel').value.trim();
+  const model = clear ? '' : resolveModelControl('editTaskDshModel', 'editTaskDshModelCustom');
   const dshEffort = clear ? '' : $('editTaskDshEffort').value;
   if (!clear && !provider && !model && !dshEffort) {
     toast('请至少填写一项覆盖；如需恢复继承，请点击「清空覆盖」', 'error');
@@ -937,7 +987,7 @@ async function dispatchDshJob(taskId, sessionId, feedback) {
     .some((key) => typeof taskOverride[key] === 'string' && taskOverride[key].trim())
     || task?.effectiveDsh?.overridden === true;
   const provider = useOverride ? (taskOverride.dshProvider || undefined) : resolveProviderValue('runProvider', 'runProviderCustom');
-  const model = useOverride ? (taskOverride.dshModel || undefined) : $('runDshModel').value.trim();
+  const model = useOverride ? (taskOverride.dshModel || undefined) : resolveModelControl('runDshModel', 'runDshModelCustom');
   const dshEffort = useOverride ? (taskOverride.dshEffort || undefined) : $('runDshEffort').value;
   const displayProvider = useOverride
     ? (taskOverride.dshProvider || task?.effectiveDsh?.provider || 'compc')
@@ -1149,7 +1199,7 @@ function updatePipelineButtons() {
     : (reasons.length ? `无法启动：${reasons.join('； ')}` : '启动全自动流水线');
   $('btnStopPipeline').classList.toggle('hidden', !running);
   ['pipelineMode', 'runIdleTimeout', 'runHardTimeout', 'runAgyTimeoutMinutes', 'runAgyMode', 'runMaxRework',
-    'runProvider', 'runProviderCustom', 'runDshModel', 'runDshEffort',
+    'runProvider', 'runProviderCustom', 'runDshModel', 'runDshModelCustom', 'runDshEffort',
     'runAgyModel', 'runAgyEffort', 'runAutoSelfHeal', 'btnSaveReqConfig'].forEach((id) => {
     const el = $(id);
     if (el) el.disabled = locked;
@@ -1685,7 +1735,7 @@ async function startPipeline() {
   const agyModel = $('runAgyModel').value.trim();
   const agyEffort = $('runAgyEffort').value;
   const provider = resolveProviderValue('runProvider', 'runProviderCustom');
-  const model = $('runDshModel').value.trim();
+  const model = resolveModelControl('runDshModel', 'runDshModelCustom');
   const dshEffort = $('runDshEffort').value;
   const permissionMode = $('runPermission').value;
   const workDir = state.activeWorkspace;
@@ -1946,7 +1996,7 @@ function resetNewReqForm() {
   $('inputNewDshProvider').value = '';
   $('inputNewDshProviderCustom').value = '';
   $('inputNewDshProviderCustom').classList.add('hidden');
-  $('inputNewDshModel').value = '';
+  applyModelControl('inputNewDshModel', 'inputNewDshModelCustom', '');
   $('inputNewDshEffort').value = '';
   $('inputNewAgyTimeoutMinutes').value = String(DEFAULT_AGY_TIMEOUT_MINUTES);
   $('newReqAdvancedDetails').open = false;
@@ -1980,7 +2030,7 @@ function setNewReqSubmitting(submitting) {
   btn.innerHTML = submitting ? '<span class="spinner"></span>创建中...' : '创建并生成 00-context.md';
   ['inputReqDir', 'inputReqTitle', 'inputCreateBranch', 'inputWorktreePath',
     'inputNewAgyModel', 'inputNewAgyEffort', 'inputNewDshProvider',
-    'inputNewDshProviderCustom', 'inputNewDshModel', 'inputNewDshEffort',
+    'inputNewDshProviderCustom', 'inputNewDshModel', 'inputNewDshModelCustom', 'inputNewDshEffort',
     'inputNewAgyTimeoutMinutes'].forEach((id) => {
     $(id).disabled = submitting;
   });
@@ -2002,7 +2052,7 @@ async function submitNewRequirement(e) {
     agyModel: $('inputNewAgyModel').value.trim(),
     agyEffort: $('inputNewAgyEffort').value,
     dshProvider: resolveProviderValue('inputNewDshProvider', 'inputNewDshProviderCustom'),
-    dshModel: $('inputNewDshModel').value.trim(),
+    dshModel: resolveModelControl('inputNewDshModel', 'inputNewDshModelCustom'),
     dshEffort: $('inputNewDshEffort').value,
     agyTimeoutMinutes: readIntInput('inputNewAgyTimeoutMinutes', DEFAULT_AGY_TIMEOUT_MINUTES, 1, 120),
   };
@@ -2258,7 +2308,7 @@ function bindEvents() {
           acIds: $('inputTaskAc').value.trim(),
           allowedFiles: $('inputTaskAllowed').value,
           dshProvider: resolveProviderValue('inputTaskDshProvider', 'inputTaskDshProviderCustom'),
-          dshModel: $('inputTaskDshModel').value.trim(),
+          dshModel: resolveModelControl('inputTaskDshModel', 'inputTaskDshModelCustom'),
           dshEffort: $('inputTaskDshEffort').value,
         }),
       });
@@ -2561,18 +2611,342 @@ async function loadUnifiedDiff() {
   }
 }
 
+state.dshChannels = state.dshChannels || {};
+
+async function loadDshChannels() {
+  try {
+    const res = await api('/api/dsh/channels');
+    state.dshChannels = res.channels || {};
+    renderDshChannelsList();
+  } catch (err) {
+    toast(`加载 dsh 通道失败：${err.message}`, 'error');
+  }
+}
+
+const DSH_PROTOCOLS = [
+  { value: 'openai-chat', label: 'OpenAI Chat Completions' },
+  { value: 'openai-responses', label: 'OpenAI Responses' },
+  { value: 'anthropic', label: 'Anthropic Messages' },
+  { value: 'gemini', label: 'Google Gemini' },
+];
+
+function parseModelsCsv(raw) {
+  return [...new Set(String(raw || '').split(/[,，\r\n]+/).map((s) => s.trim()).filter(Boolean))];
+}
+
+function renderProbedModelChips(chipsWrap, modelsInput, probedModels) {
+  if (!chipsWrap || !modelsInput) return;
+  if (!probedModels || !probedModels.length) {
+    chipsWrap.classList.add('empty');
+    chipsWrap.textContent = '未获取到远程模型，可直接手动输入模型 ID';
+    return;
+  }
+  chipsWrap.classList.remove('empty');
+  const syncChipStates = () => {
+    const selected = new Set(parseModelsCsv(modelsInput.value));
+    chipsWrap.querySelectorAll('.dsh-model-chip').forEach((chip) => {
+      const id = chip.dataset.modelId;
+      const isSel = selected.has(id);
+      chip.classList.toggle('selected', isSel);
+      chip.textContent = `${isSel ? '✓ ' : '+ '}${id}`;
+    });
+  };
+  chipsWrap.innerHTML = probedModels
+    .map((m) => `<button type="button" class="dsh-model-chip" data-model-id="${escapeHtml(m)}">${escapeHtml(m)}</button>`)
+    .join('');
+  syncChipStates();
+  chipsWrap.querySelectorAll('.dsh-model-chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      const id = chip.dataset.modelId;
+      const list = parseModelsCsv(modelsInput.value);
+      const idx = list.indexOf(id);
+      if (idx >= 0) list.splice(idx, 1);
+      else list.push(id);
+      modelsInput.value = list.join(', ');
+      syncChipStates();
+    });
+  });
+}
+
+async function probeModelsForFields({ channel = '', baseURL, apiKey, apiKeyEnv, protocol, chipsWrap, modelsInput, btn }) {
+  const original = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '拉取中...'; }
+  try {
+    const res = await api('/api/dsh/channels/probe-models', {
+      method: 'POST',
+      body: JSON.stringify({ channel, baseURL, apiKey, apiKeyEnv, protocol }),
+    });
+    const models = Array.isArray(res.models) ? res.models : [];
+    renderProbedModelChips(chipsWrap, modelsInput, models);
+    if (models.length) {
+      toast(`已获取 ${models.length} 个可用模型，点击标签即可加入/移除`, 'ok');
+    } else {
+      toast(`未获取到模型${res.error ? `（${res.error}）` : ''}`, 'error');
+    }
+  } catch (err) {
+    toast(`获取可用模型失败：${err.message}`, 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = original; }
+  }
+}
+
+function renderDshChannelsList() {
+  const wrap = $('dshChannelList');
+  if (!wrap) return;
+  const entries = Object.entries(state.dshChannels || {});
+  if (!entries.length) {
+    wrap.innerHTML = '<div class="empty-hint">暂无 dsh 通道</div>';
+    return;
+  }
+  const modelMeta = state.dshModels?.providers || {};
+  wrap.innerHTML = entries.map(([name, ch]) => {
+    const mInfo = modelMeta[name] || {};
+    const modelsText = (ch.models || mInfo.configured || []).join(', ');
+    const keyPlaceholder = ch.hasApiKey
+      ? `已配置 (${ch.apiKeyMasked || '****'}，来源: ${ch.apiKeySource === 'panel' ? '控制台' : '环境变量'})，留空保持不变`
+      : '输入 API 密钥（留空则读取环境变量）';
+    const remoteHint = mInfo.remoteCount
+      ? `远程已发现 ${mInfo.remoteCount} 个模型`
+      : (mInfo.remoteError ? `远程拉取: ${mInfo.remoteError}` : '本地配置模型');
+    const isBuiltin = name === 'compc' || name === 'wb';
+    const actionSecondary = isBuiltin
+      ? `<button class="btn btn-ghost btn-sm" data-reset-channel="${escapeHtml(name)}" type="button" title="清除控制台覆盖，恢复默认配置">恢复默认</button>`
+      : `<button class="btn btn-ghost btn-sm" data-del-channel="${escapeHtml(name)}" type="button">删除通道</button>`;
+    const protoOpts = DSH_PROTOCOLS.map((pr) => `<option value="${pr.value}" ${(ch.protocol || 'openai-chat') === pr.value ? 'selected' : ''}>${escapeHtml(pr.label)}</option>`).join('');
+
+    return `
+      <div class="dsh-channel-card" data-channel="${escapeHtml(name)}">
+        <div class="dsh-channel-head">
+          <div class="dsh-channel-title">
+            <strong>${escapeHtml(name)}</strong>
+            ${ch.displayName && ch.displayName !== name ? `<span class="console-meta">${escapeHtml(ch.displayName)}</span>` : ''}
+            ${ch.isDefault ? '<span class="badge badge-progress">默认</span>' : ''}
+            <span class="badge ${ch.reachable ? 'badge-passed' : 'badge-draft'}">${ch.reachable ? '在线' : '离线/未探测'}</span>
+            <span class="dsh-channel-endpoint">${escapeHtml(ch.endpoint || ch.baseURL || '-')}</span>
+          </div>
+          <div>${actionSecondary}</div>
+        </div>
+        <div class="dsh-channel-grid">
+          <div class="dsh-channel-field">
+            <label class="field-label">显示名称</label>
+            <input class="input" data-field="displayName" value="${escapeHtml(ch.displayName || name)}" placeholder="${escapeHtml(name)}" />
+          </div>
+          <div class="dsh-channel-field">
+            <label class="field-label">API 协议</label>
+            <select class="select" data-field="protocol">${protoOpts}</select>
+          </div>
+          <div class="dsh-channel-field">
+            <label class="field-label">API 地址 (baseURL)</label>
+            <input class="input" data-field="baseURL" value="${escapeHtml(ch.baseURL || '')}" placeholder="http://127.0.0.1:8788/v1" />
+          </div>
+          <div class="dsh-channel-field">
+            <label class="field-label">环境变量名 (apiKeyEnv)</label>
+            <input class="input" data-field="apiKeyEnv" value="${escapeHtml(ch.apiKeyEnv || '')}" placeholder="例如 COMPC_API_KEY" />
+          </div>
+          <div class="dsh-channel-field dsh-channel-field-full">
+            <label class="field-label">API 密钥</label>
+            <div class="dsh-key-input-wrap">
+              <input class="input" type="password" data-field="apiKey" value="" placeholder="${escapeHtml(keyPlaceholder)}" autocomplete="off" />
+              <button class="btn btn-ghost btn-sm" type="button" data-toggle-key title="显示/隐藏">👁</button>
+              ${ch.apiKeySource === 'panel' ? '<button class="btn btn-ghost btn-sm" type="button" data-clear-key title="清除已保存密钥">清空密钥</button>' : ''}
+            </div>
+          </div>
+          <div class="dsh-channel-field dsh-channel-field-full">
+            <div class="dsh-model-catalog-head">
+              <label class="field-label" style="margin:0">模型目录（逗号分隔，首项为默认模型）</label>
+              <button class="btn btn-ghost btn-sm" type="button" data-probe-models="${escapeHtml(name)}">↻ 获取可用模型</button>
+            </div>
+            <div class="dsh-model-chips ${mInfo.models?.length ? '' : 'empty'}" data-chips-for="${escapeHtml(name)}">${mInfo.models?.length ? '' : '点击「↻ 获取可用模型」拉取可用模型'}</div>
+            <input class="input mt-8" data-field="models" value="${escapeHtml(modelsText)}" placeholder="DeepSeek-V4.1-Flash" />
+          </div>
+        </div>
+        <div class="dsh-channel-foot">
+          <span class="dsh-channel-status">${escapeHtml(remoteHint)}</span>
+          <div class="collapsible-actions">
+            <button class="btn btn-primary btn-sm" type="button" data-save-channel="${escapeHtml(name)}">💾 保存配置</button>
+          </div>
+        </div>
+      </div>`;
+  }).join('');
+
+  // 初始化每个通道的远程/已知模型快捷标签
+  entries.forEach(([name]) => {
+    const card = wrap.querySelector(`.dsh-channel-card[data-channel="${CSS.escape(name)}"]`);
+    const known = modelMeta[name]?.models || [];
+    if (card && known.length) {
+      renderProbedModelChips(
+        card.querySelector(`[data-chips-for="${CSS.escape(name)}"]`),
+        card.querySelector('[data-field="models"]'),
+        known
+      );
+    }
+  });
+
+  wrap.querySelectorAll('[data-probe-models]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const card = btn.closest('.dsh-channel-card');
+      const channel = btn.dataset.probeModels;
+      if (!card || !channel) return;
+      void probeModelsForFields({
+        channel,
+        baseURL: card.querySelector('[data-field="baseURL"]')?.value?.trim() || '',
+        apiKey: card.querySelector('[data-field="apiKey"]')?.value?.trim() || '',
+        apiKeyEnv: card.querySelector('[data-field="apiKeyEnv"]')?.value?.trim() || '',
+        protocol: card.querySelector('[data-field="protocol"]')?.value || 'openai-chat',
+        chipsWrap: card.querySelector('[data-chips-for]'),
+        modelsInput: card.querySelector('[data-field="models"]'),
+        btn,
+      });
+    });
+  });
+
+  wrap.querySelectorAll('[data-toggle-key]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const input = btn.closest('.dsh-key-input-wrap')?.querySelector('[data-field="apiKey"]');
+      if (!input) return;
+      input.type = input.type === 'password' ? 'text' : 'password';
+    });
+  });
+
+  wrap.querySelectorAll('[data-clear-key]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const card = btn.closest('.dsh-channel-card');
+      const channel = card?.dataset?.channel;
+      if (!channel) return;
+      try {
+        await api('/api/dsh/channels', {
+          method: 'PUT',
+          body: JSON.stringify({ channel, clearApiKey: true }),
+        });
+        toast(`已清空 ${channel} 的已保存 API Key`, 'ok');
+        await Promise.all([loadDshChannels(), loadDshModels(true), loadHealth(true)]);
+      } catch (err) {
+        toast(`清空失败：${err.message}`, 'error');
+      }
+    });
+  });
+
+  wrap.querySelectorAll('[data-save-channel]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const card = btn.closest('.dsh-channel-card');
+      const channel = btn.dataset.saveChannel;
+      if (!card || !channel) return;
+      const displayName = card.querySelector('[data-field="displayName"]')?.value?.trim() || '';
+      const protocol = card.querySelector('[data-field="protocol"]')?.value || 'openai-chat';
+      const baseURL = card.querySelector('[data-field="baseURL"]')?.value?.trim() || '';
+      const apiKeyEnv = card.querySelector('[data-field="apiKeyEnv"]')?.value?.trim() || '';
+      const apiKey = card.querySelector('[data-field="apiKey"]')?.value?.trim() || '';
+      const models = card.querySelector('[data-field="models"]')?.value || '';
+      const payload = { channel, displayName, protocol, baseURL, apiKeyEnv, models };
+      if (apiKey) payload.apiKey = apiKey;
+      try {
+        await api('/api/dsh/channels', {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        });
+        toast(`已保存 dsh 通道 ${channel} 配置`, 'ok');
+        await Promise.all([loadDshModels(true), loadHealth(true)]);
+        await loadDshChannels();
+      } catch (err) {
+        toast(`保存失败：${err.message}`, 'error');
+      }
+    });
+  });
+
+  wrap.querySelectorAll('[data-reset-channel], [data-del-channel]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const channel = btn.dataset.resetChannel || btn.dataset.delChannel;
+      if (!channel) return;
+      try {
+        await api('/api/dsh/channels', {
+          method: 'DELETE',
+          body: JSON.stringify({ channel }),
+        });
+        toast(`已重置/移除通道 ${channel}`, 'ok');
+        await Promise.all([loadDshModels(true), loadHealth(true)]);
+        await loadDshChannels();
+      } catch (err) {
+        toast(`操作失败：${err.message}`, 'error');
+      }
+    });
+  });
+}
+
+async function submitNewDshChannel() {
+  const channel = $('inputNewChannelName')?.value?.trim() || '';
+  const displayName = $('inputNewChannelDisplayName')?.value?.trim() || '';
+  const protocol = $('inputNewChannelProtocol')?.value || 'openai-chat';
+  const baseURL = $('inputNewChannelBaseUrl')?.value?.trim() || '';
+  const apiKey = $('inputNewChannelApiKey')?.value?.trim() || '';
+  const apiKeyEnv = $('inputNewChannelApiKeyEnv')?.value?.trim() || '';
+  const models = $('inputNewChannelModels')?.value || '';
+  if (!channel) {
+    toast('请填写 Provider ID（通道标识）', 'error');
+    return;
+  }
+  const payload = { channel, displayName, protocol, baseURL, models };
+  if (apiKeyEnv) payload.apiKeyEnv = apiKeyEnv;
+  if (apiKey) payload.apiKey = apiKey;
+  try {
+    await api('/api/dsh/channels', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+    if ($('inputNewChannelName')) $('inputNewChannelName').value = '';
+    if ($('inputNewChannelDisplayName')) $('inputNewChannelDisplayName').value = '';
+    if ($('inputNewChannelBaseUrl')) $('inputNewChannelBaseUrl').value = '';
+    if ($('inputNewChannelApiKey')) $('inputNewChannelApiKey').value = '';
+    if ($('inputNewChannelApiKeyEnv')) $('inputNewChannelApiKeyEnv').value = '';
+    if ($('inputNewChannelModels')) $('inputNewChannelModels').value = '';
+    if ($('newChannelProbedModels')) {
+      $('newChannelProbedModels').classList.add('empty');
+      $('newChannelProbedModels').textContent = '点击「↻ 获取可用模型」从接口拉取，或直接在下方输入模型 ID';
+    }
+    toast(`已新增 dsh 通道 ${channel}`, 'ok');
+    await Promise.all([loadDshModels(true), loadHealth(true)]);
+    await loadDshChannels();
+  } catch (err) {
+    toast(`新增通道失败：${err.message}`, 'error');
+  }
+}
+
 function bindProviderAndDiffEvents() {
   $('btnOpenProviders')?.addEventListener('click', () => {
     openModal('modalProviders');
-    void loadProviders({ includeHealth: true });
+    void Promise.all([loadProviders({ includeHealth: true }), loadDshChannels()]);
   });
   $('btnProbeAllProviders')?.addEventListener('click', () => {
-    void loadProviders({ includeHealth: true, refresh: true });
+    void Promise.all([
+      loadProviders({ includeHealth: true, refresh: true }),
+      loadDshModels(true).then(() => loadDshChannels()),
+    ]);
+  });
+  $('btnRefreshDshChannels')?.addEventListener('click', () => {
+    void loadDshModels(true).then(() => loadDshChannels());
+  });
+  $('btnToggleNewChannelKey')?.addEventListener('click', () => {
+    const input = $('inputNewChannelApiKey');
+    if (input) input.type = input.type === 'password' ? 'text' : 'password';
+  });
+  $('btnProbeNewChannelModels')?.addEventListener('click', (e) => {
+    void probeModelsForFields({
+      baseURL: $('inputNewChannelBaseUrl')?.value?.trim() || '',
+      apiKey: $('inputNewChannelApiKey')?.value?.trim() || '',
+      apiKeyEnv: $('inputNewChannelApiKeyEnv')?.value?.trim() || '',
+      protocol: $('inputNewChannelProtocol')?.value || 'openai-chat',
+      chipsWrap: $('newChannelProbedModels'),
+      modelsInput: $('inputNewChannelModels'),
+      btn: e.currentTarget,
+    });
+  });
+  $('btnAddDshChannel')?.addEventListener('click', () => {
+    void submitNewDshChannel();
   });
   $('btnAddCustomProvider')?.addEventListener('click', () => {
     void submitCustomProvider();
   });
   $('btnRefreshUnifiedDiff')?.addEventListener('click', () => {
+    setPanelCollapsed('diffReviewCard', false);
     void loadUnifiedDiff();
   });
   $('btnCopyDiffAnnotations')?.addEventListener('click', () => {
@@ -2601,11 +2975,106 @@ function bindProviderAndDiffEvents() {
   });
 }
 
+/* ==================== 可折叠配置面板与概览收起 ==================== */
+
+const COLLAPSE_STORAGE_KEY = 'req_pipeline_collapsed_panels';
+const OVERVIEW_STORAGE_KEY = 'req_pipeline_overview_collapsed';
+
+function loadCollapsedPanelSet() {
+  try {
+    const raw = localStorage.getItem(COLLAPSE_STORAGE_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(arr) ? arr : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function saveCollapsedPanelSet(set) {
+  try {
+    localStorage.setItem(COLLAPSE_STORAGE_KEY, JSON.stringify([...set]));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function setPanelCollapsed(panelId, collapsed) {
+  const panel = $(panelId);
+  if (!panel) return;
+  panel.classList.toggle('is-collapsed', collapsed);
+  const toggle = panel.querySelector(`[data-collapse-target="${panelId}"]`);
+  if (toggle) toggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+  const set = loadCollapsedPanelSet();
+  if (collapsed) set.add(panelId);
+  else set.delete(panelId);
+  saveCollapsedPanelSet(set);
+}
+
+function setOverviewCollapsed(collapsed) {
+  const wb = $('reqWorkbench');
+  const btn = $('btnToggleOverview');
+  if (wb) wb.classList.toggle('overview-collapsed', collapsed);
+  if (btn) {
+    btn.textContent = collapsed ? '▸ 展开概览' : '▾ 收起概览';
+    btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+  }
+  try {
+    localStorage.setItem(OVERVIEW_STORAGE_KEY, collapsed ? '1' : '0');
+  } catch {
+    // ignore
+  }
+}
+
+function updateRunnerConfigSummary() {
+  const el = $('runnerConfigSummary');
+  if (!el) return;
+  const provider = resolveProviderValue('runProvider', 'runProviderCustom') || 'compc';
+  const model = resolveModelControl('runDshModel', 'runDshModelCustom') || '默认模型';
+  const idle = $('runIdleTimeout')?.value || DEFAULT_IDLE_TIMEOUT_SECONDS;
+  const hard = $('runHardTimeout')?.value || DEFAULT_HARD_TIMEOUT_SECONDS;
+  const agyMin = $('runAgyTimeoutMinutes')?.value || DEFAULT_AGY_TIMEOUT_MINUTES;
+  const parallel = $('runMaxParallelTasks')?.value || '1';
+  el.textContent = `${provider} / ${model} · dsh ${idle}s/${hard}s · agy ${agyMin}m · 并行 ${parallel}`;
+}
+
+function bindCollapsiblePanels() {
+  const saved = loadCollapsedPanelSet();
+  document.querySelectorAll('[data-collapse-target]').forEach((btn) => {
+    const targetId = btn.dataset.collapseTarget;
+    if (saved.has(targetId)) setPanelCollapsed(targetId, true);
+    btn.addEventListener('click', () => {
+      const panel = $(targetId);
+      if (!panel) return;
+      setPanelCollapsed(targetId, !panel.classList.contains('is-collapsed'));
+    });
+  });
+
+  try {
+    if (localStorage.getItem(OVERVIEW_STORAGE_KEY) === '1') {
+      setOverviewCollapsed(true);
+    }
+  } catch {
+    // ignore
+  }
+  $('btnToggleOverview')?.addEventListener('click', () => {
+    const wb = $('reqWorkbench');
+    setOverviewCollapsed(!wb?.classList.contains('overview-collapsed'));
+  });
+
+  ['runProvider', 'runProviderCustom', 'runDshModel', 'runIdleTimeout', 'runHardTimeout', 'runAgyTimeoutMinutes', 'runMaxParallelTasks'].forEach((id) => {
+    $(id)?.addEventListener('change', updateRunnerConfigSummary);
+    $(id)?.addEventListener('input', updateRunnerConfigSummary);
+  });
+  updateRunnerConfigSummary();
+}
+
 (async function init() {
   bindEvents();
+  bindProviderAndDiffEvents();
+  bindCollapsiblePanels();
   setInterval(() => {
     if (state.pipeline) updatePipelineMeta();
   }, 1000);
-  await Promise.all([loadHealth(), initWorkspaces(), loadDshModels()]);
+  await Promise.all([loadHealth(), initWorkspaces(), loadDshModels(), loadProviders()]);
   await syncServerInstanceMeta();
 })();

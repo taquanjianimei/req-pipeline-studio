@@ -1,0 +1,17 @@
+{
+  "workspaces": [
+    "/tmp/req-panel-providers-1YwDKb/non-git-ws",
+    "/tmp/req-panel-providers-CdZfNc/non-git-ws",
+    "/tmp/req-panel-providers-yfSUkB/non-git-ws",
+    "D:\\workspace\\ai-research",
+    "D:\\unworkspace\\sdDatasetServer",
+    "D:\\workspace\\sdMainWeb",
+    "D:\\workspace\\sdDatasetWeb",
+    "D:\\workspace\\sdFlowWeb",
+    "D:\\workspace\\sdUapConsoleServer",
+    "D:\\workspace\\sdUapConsoleWeb"
+  ],
+  "activeWorkspace": "D:\\workspace\\ai-research",
+  "customProviders": [],
+  "dshChannels": {}
+}

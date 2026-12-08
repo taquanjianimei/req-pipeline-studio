@@ -30,6 +30,19 @@ export const DSH_PROVIDER_MODELS = {
   wb: ['deepseek-v4.1-flash'],
 };
 
+export const DSH_DEFAULT_CHANNELS = {
+  compc: {
+    baseURL: 'http://172.31.184.162:38080/v1',
+    apiKeyEnv: 'COMPC_API_KEY',
+    models: ['DeepSeek-V4.1-Flash'],
+  },
+  wb: {
+    baseURL: 'http://127.0.0.1:8788/v1',
+    apiKeyEnv: 'WB_API_KEY',
+    models: ['deepseek-v4.1-flash'],
+  },
+};
+
 // 可调参数统一用 null 表示「未自定义」，由调用方回落到内置默认值。
 export const DEFAULT_REQ_CONFIG = {
   agyModel: '',

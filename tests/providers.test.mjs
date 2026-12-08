@@ -335,3 +335,98 @@ test('GET /api/reqs/git-diff 拒绝未注册工作区并返回非 Git 目录空�
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test('dsh 内置通道 compc / wb 支持配置 API Key、模型与环境变量注入', async () => {
+  const { buildDshEnv } = await import('../src/providers/dsh.mjs');
+  const registry = createDefaultProviderRegistry();
+  const server = createAppServer({ registry });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    // 1. 查询默认通道应包含 compc 与 wb
+    const getRes = await fetch(`${base}/api/dsh/channels`);
+    assert.equal(getRes.status, 200);
+    const getData = await getRes.json();
+    assert.ok(getData.channels.compc);
+    assert.ok(getData.channels.wb);
+
+    // 2. 更新 wb 通道的 API Key 与模型列表
+    const putRes = await fetch(`${base}/api/dsh/channels`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Origin: base },
+      body: JSON.stringify({
+        channel: 'wb',
+        baseURL: 'http://127.0.0.1:8788/v1',
+        apiKeyEnv: 'WB_TEST_API_KEY',
+        apiKey: 'sk-wb-secret-9876',
+        models: ['deepseek-v4.1-flash', 'deepseek-coder-custom'],
+      }),
+    });
+    assert.equal(putRes.status, 200);
+    const putData = await putRes.json();
+    assert.equal(putData.channels.wb.hasApiKey, true);
+    assert.equal(putData.channels.wb.apiKeySource, 'panel');
+    assert.ok(!JSON.stringify(putData).includes('sk-wb-secret-9876'), '接口不应回传明文 apiKey');
+    assert.deepEqual(putData.channels.wb.models, ['deepseek-v4.1-flash', 'deepseek-coder-custom']);
+
+    // 3. buildDshEnv 应自动注入配置好的 API Key
+    const env = buildDshEnv('high');
+    assert.equal(env.WB_TEST_API_KEY, 'sk-wb-secret-9876');
+    assert.equal(env.DSH_REASONING_EFFORT, 'high');
+
+    // 4. DELETE 可恢复默认配置
+    const delRes = await fetch(`${base}/api/dsh/channels`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json', Origin: base },
+      body: JSON.stringify({ channel: 'wb' }),
+    });
+    assert.equal(delRes.status, 200);
+    const delData = await delRes.json();
+    assert.equal(delData.channels.wb.apiKeySource, 'none');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('POST /api/dsh/channels/probe-models 按协议与 API Key 获取远程可用模型列表', async () => {
+  const http = await import('node:http');
+  let capturedAuth = '';
+  const mockGateway = http.createServer((req, res) => {
+    capturedAuth = req.headers.authorization || '';
+    if (req.url === '/v1/models') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ data: [{ id: 'deepseek-chat' }, { id: 'deepseek-reasoner' }] }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((resolve) => mockGateway.listen(0, '127.0.0.1', resolve));
+  const gwPort = mockGateway.address().port;
+
+  const registry = createDefaultProviderRegistry();
+  const server = createAppServer({ registry });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    const res = await fetch(`${base}/api/dsh/channels/probe-models`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: base },
+      body: JSON.stringify({
+        baseURL: `http://127.0.0.1:${gwPort}/v1`,
+        apiKey: 'sk-probe-123',
+        protocol: 'openai-chat',
+      }),
+    });
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.equal(data.ok, true);
+    assert.equal(capturedAuth, 'Bearer sk-probe-123');
+    assert.deepEqual(data.models, ['deepseek-chat', 'deepseek-reasoner']);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await new Promise((resolve) => mockGateway.close(resolve));
+  }
+});

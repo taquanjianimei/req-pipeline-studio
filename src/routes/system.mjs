@@ -15,7 +15,7 @@ import {
 import { assertLocalWriteRequest, readJsonBody, sendJson } from '../infra/http.mjs';
 import { probeTcpPort, runProcess } from '../infra/process.mjs';
 import { buildAgyHealthCacheKey, getAgyHealth, resolveAgyExecutable } from '../providers/agy.mjs';
-import { getDshModels, resolveDshExecutable } from '../providers/dsh.mjs';
+import { getDshModels, probeDshChannelsHealth, resolveDshExecutable } from '../providers/dsh.mjs';
 import { defaultProviderRegistry } from '../providers/registry.mjs';
 import { defaultRuntime } from '../orchestrator/runtime.mjs';
 
@@ -31,10 +31,9 @@ function buildEnvironmentHealthCacheKey() {
 
 async function computeEnvironmentHealth(refresh) {
   const dshPath = resolveDshExecutable();
-  const [agy, wbOnline, compcOnline] = await Promise.all([
+  const [agy, channels] = await Promise.all([
     getAgyHealth({ refresh }),
-    probeTcpPort('127.0.0.1', 8788, 600),
-    probeTcpPort('172.31.184.162', 38080, 900),
+    probeDshChannelsHealth(),
   ]);
   return {
     host: `http://${HOST}:${PORT}`,
@@ -46,25 +45,15 @@ async function computeEnvironmentHealth(refresh) {
       runDsh: fsSync.existsSync(SCRIPTS.runDsh),
     },
     dshPath,
+    dsh: {
+      available: Boolean(dshPath),
+      binPath: dshPath,
+      channels,
+    },
     agy,
     headlessPatchExists: fsSync.existsSync(HEADLESS_PATCH),
     providers: defaultProviderRegistry.list(),
-    channels: {
-      compc: {
-        provider: 'compc',
-        model: 'DeepSeek-V4.1-Flash',
-        endpoint: '172.31.184.162:38080',
-        reachable: compcOnline,
-        isDefault: true,
-      },
-      wb: {
-        provider: 'wb',
-        model: 'deepseek-v4.1-flash',
-        endpoint: '127.0.0.1:8788',
-        reachable: wbOnline,
-        isDefault: false,
-      },
-    },
+    channels,
   };
 }
 
