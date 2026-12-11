@@ -136,6 +136,17 @@
             </div>
           </div>
           <div id="pipelineRestartNotice" class="pipeline-restart-notice hidden">服务正在重启，等待恢复续跑…</div>
+          <div id="pendingResumeBar" class="pipeline-restart-notice hidden">
+            <span id="pendingResumeText">检测到待确认的自愈续跑检查点。</span>
+            <button id="btnClaimResume" type="button" class="btn btn-primary btn-sm">继续自愈续跑</button>
+          </div>
+          <div id="selfHealSnapshotWrap" class="pipeline-snapshots hidden">
+            <div class="pipeline-snapshots-head">
+              <span>自愈前快照</span>
+              <button id="btnRefreshSnapshots" type="button" class="btn btn-ghost btn-sm">刷新</button>
+            </div>
+            <div id="selfHealSnapshotList" class="pipeline-snapshots-list"></div>
+          </div>
           <div class="pipeline-phases">
             <div class="pipeline-phase" data-phase="PREFLIGHT">
               <span class="phase-idx">1</span>

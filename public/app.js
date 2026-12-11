@@ -18,13 +18,20 @@ const state = {
   pipeline: null,
   pipelineSource: null,
   pipelineRunId: '',
+  pipelineLastSeq: 0,
+  pipelineReconnectAttempt: 0,
+  pipelineReconnectTimer: null,
   pipelineSeenEvents: new Set(),
+  pipelineSeenKeys: [],
   pipelineCatchupUntil: '',
   pipelineStatusSeq: 0,
   restartResumeTimer: null,
   restartResumeDeadline: 0,
   serverInstance: { pid: 0, startedAt: '' },
   restartingWait: null,
+  pendingResume: null,
+  selfHealLoadedReqDir: '',
+  selfHealSnapshots: null,
   taskModelTarget: null,
   fullscreenLog: null,
 };
@@ -381,6 +388,27 @@ function renderDocTree() {
 
   let html = `<div class="doc-group-title">核心交接文档</div>`;
   html += d.docs.map((doc) => makeNode(doc.relPath, doc.relPath, doc.exists)).join('');
+
+  const evidence = d.verifyEvidence;
+  if (evidence && Array.isArray(evidence.results)) {
+    const statusLabel = evidence.commandsStatus === 'PASSED'
+      ? '通过'
+      : (evidence.commandsStatus === 'FAILED' ? '失败' : '无命令');
+    const items = evidence.results.map((item) => `
+    <details class="verify-evidence-item ${item.passed ? 'pass' : 'fail'}">
+      <summary>
+        <span class="ve-name">${escapeHtml(item.taskId)} · ${escapeHtml(item.name)}</span>
+        <span class="ve-code">${item.timedOut ? '超时' : `exit ${escapeHtml(String(item.exitCode))}`}</span>
+        <span class="ve-duration">${item.durationMs >= 1000 ? `${(item.durationMs / 1000).toFixed(1)}s` : `${item.durationMs}ms`}</span>
+      </summary>
+      <div class="ve-cmd">${escapeHtml((item.argv || []).join(' '))}</div>
+      ${item.stdoutTail ? `<pre class="ve-log">${escapeHtml(item.stdoutTail)}</pre>` : ''}
+      ${item.stderrTail ? `<pre class="ve-log ve-log-err">${escapeHtml(item.stderrTail)}</pre>` : ''}
+    </details>
+  `).join('');
+    html += `<div class="doc-group-title">客观验收证据（${statusLabel}）</div>`;
+    html += `<div class="verify-evidence">${items || '<div class="empty-hint" style="padding:6px">本轮未配置 verify 命令</div>'}</div>`;
+  }
 
   html += `<div class="doc-group-title">子任务书 (${d.tasks.length})</div>`;
   if (d.tasks.length === 0) {
@@ -1359,33 +1387,145 @@ function resetPipelineState() {
   state.pipelineRunId = '';
   state.pipeline = null;
   state.pipelineSeenEvents.clear();
+  state.pipelineSeenKeys = [];
+  state.pipelineLastSeq = 0;
+  state.pipelineReconnectAttempt = 0;
   state.pipelineCatchupUntil = '';
+  state.pendingResume = null;
   $('pipelinePanel').classList.add('hidden');
   $('pipelineRestartNotice')?.classList.add('hidden');
+  renderPendingResume();
+}
+
+function renderPendingResume() {
+  const bar = $('pendingResumeBar');
+  if (!bar) return;
+  const pending = state.pendingResume;
+  if (!pending) {
+    bar.classList.add('hidden');
+    return;
+  }
+  bar.classList.remove('hidden');
+  const round = pending.repairRound ?? '-';
+  const task = pending.taskId ? `（${escapeHtml(pending.taskId)}）` : '';
+  $('pendingResumeText').innerHTML = `检测到待确认的自愈续跑检查点：第 <b>${escapeHtml(String(round))}</b> 轮修复${task}，确认后继续派发。`;
+}
+
+function renderSelfHealSnapshots() {
+  const wrap = $('selfHealSnapshotWrap');
+  const list = $('selfHealSnapshotList');
+  if (!wrap || !list) return;
+  const snapshots = state.selfHealSnapshots || [];
+  if (snapshots.length === 0) {
+    wrap.classList.add('hidden');
+    list.innerHTML = '';
+    return;
+  }
+  wrap.classList.remove('hidden');
+  list.innerHTML = snapshots.map((s) => {
+    const when = s.createdAt ? new Date(s.createdAt).toLocaleString() : '-';
+    const dirty = Number(s.preExistingDirty || 0);
+    const untracked = Number(s.preExistingUntracked || 0);
+    const truncated = s.truncated ? ' · 超出上限未全量备份' : '';
+    return `<div class="pipeline-snapshot-row">
+      <span class="pipeline-snapshot-id" title="${escapeHtml(String(s.snapshotId || ''))}">${escapeHtml(String(s.snapshotId || '-'))}</span>
+      <span class="pipeline-snapshot-meta">${escapeHtml(when)} · 已修改 ${dirty} · 未跟踪 ${untracked}${truncated}</span>
+      <button type="button" class="btn btn-ghost btn-sm" data-rollback-snapshot="${escapeHtml(String(s.snapshotId || ''))}">回滚</button>
+    </div>`;
+  }).join('');
+  list.querySelectorAll('[data-rollback-snapshot]').forEach((btn) => {
+    btn.addEventListener('click', () => rollbackSelfHealSnapshot(btn.dataset.rollbackSnapshot));
+  });
+}
+
+async function loadSelfHealSnapshots() {
+  if (!state.activeWorkspace || !state.activeReqDir) return;
+  try {
+    const data = await api(`/api/reqs/self-heal-snapshots?workDir=${encodeURIComponent(state.activeWorkspace)}&reqDir=${encodeURIComponent(state.activeReqDir)}`);
+    state.selfHealSnapshots = data.snapshots || [];
+    renderSelfHealSnapshots();
+  } catch {
+    // 快照列表属于辅助信息，加载失败不打扰主流程。
+  }
+}
+
+async function rollbackSelfHealSnapshot(snapshotId) {
+  if (!snapshotId) return;
+  if (!confirm(`确定回滚到自愈前快照 ${snapshotId} 吗？本次自愈期间产生的改动会被还原。`)) return;
+  try {
+    const data = await api('/api/reqs/self-heal-rollback', {
+      method: 'POST',
+      body: JSON.stringify({ workDir: state.activeWorkspace, reqDir: state.activeReqDir, snapshotId }),
+    });
+    toast(`已回滚快照 ${snapshotId}（还原 ${data.restored?.length || 0}、撤销 ${data.removed?.length || 0}）`, 'success');
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+  await loadSelfHealSnapshots();
+  refreshPipelineState();
+}
+
+async function claimPendingResume() {
+  if (!state.activeWorkspace || !state.activeReqDir) return;
+  try {
+    const data = await api('/api/pipeline/claim-resume', {
+      method: 'POST',
+      body: JSON.stringify({ workDir: state.activeWorkspace, reqDir: state.activeReqDir }),
+    });
+    toast(data.claimed ? '已确认，自愈续跑继续派发' : '检查点已失效', data.claimed ? 'success' : 'error');
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+  await refreshPipelineState();
 }
 
 function detachPipelineStream() {
+  if (state.pipelineReconnectTimer) {
+    clearTimeout(state.pipelineReconnectTimer);
+    state.pipelineReconnectTimer = null;
+  }
   if (state.pipelineSource) {
     state.pipelineSource.close();
     state.pipelineSource = null;
   }
   state.pipelineRunId = '';
+  state.pipelineReconnectAttempt = 0;
 }
 
 function attachPipelineStream(runId) {
   if (!runId || state.pipeline?.status !== 'running') return;
   if (state.pipelineSource && state.pipelineRunId === runId) return;
-  detachPipelineStream();
+  if (state.pipelineReconnectTimer) {
+    clearTimeout(state.pipelineReconnectTimer);
+    state.pipelineReconnectTimer = null;
+  }
+  if (state.pipelineRunId !== runId) {
+    state.pipelineLastSeq = 0;
+    state.pipelineReconnectAttempt = 0;
+  }
+  if (state.pipelineSource) {
+    state.pipelineSource.close();
+    state.pipelineSource = null;
+  }
   state.pipelineRunId = runId;
   state.pipelineCatchupUntil = state.pipeline.lastActivityAt || '';
+  connectPipelineStream(runId);
+}
 
+function connectPipelineStream(runId) {
+  if (state.pipeline?.status !== 'running') return;
   const params = new URLSearchParams({
     runId,
     workDir: state.activeWorkspace,
     reqDir: state.activeReqDir,
   });
+  if (state.pipelineLastSeq > 0) params.set('since', String(state.pipelineLastSeq));
   const es = new EventSource(`/api/pipeline/stream?${params.toString()}`);
   state.pipelineSource = es;
+
+  es.onopen = () => {
+    state.pipelineReconnectAttempt = 0;
+  };
 
   es.onmessage = (msg) => {
     let ev;
@@ -1394,34 +1534,52 @@ function attachPipelineStream(runId) {
     } catch {
       return;
     }
-    const key = [ev.ts, ev.source, ev.kind, ev.taskId || '', ev.text || ''].join('|');
+    if (Number.isInteger(ev.seq)) {
+      state.pipelineLastSeq = Math.max(state.pipelineLastSeq, ev.seq);
+    }
+    const key = Number.isInteger(ev.seq)
+      ? `seq:${ev.seq}`
+      : [ev.ts, ev.source, ev.kind, ev.taskId || '', ev.text || ''].join('|');
     if (state.pipelineSeenEvents.has(key)) return;
     state.pipelineSeenEvents.add(key);
-    if (state.pipelineSeenEvents.size > 5000) state.pipelineSeenEvents.clear();
+    state.pipelineSeenKeys.push(key);
+    if (state.pipelineSeenKeys.length > 2000) {
+      const oldest = state.pipelineSeenKeys.shift();
+      if (oldest) state.pipelineSeenEvents.delete(oldest);
+    }
     appendLogLine(ev);
     if (ev.kind === 'service_restarting') {
       enterServiceRestartWait({ source: 'pipeline', taskId: ev.taskId || '', reqDir: state.activeReqDir });
       return;
     }
     applyPipelineEvent(ev);
+    if (ev.kind === 'terminal') {
+      detachPipelineStream();
+    }
   };
 
   es.onerror = () => {
     if (state.pipelineSource !== es) return;
     es.close();
     state.pipelineSource = null;
-    state.pipelineRunId = '';
     if (state.restartingWait) {
       enterServiceRestartWait({ source: 'pipeline', reqDir: state.activeReqDir });
       return;
     }
-    setTimeout(() => {
+    if (state.pipelineReconnectAttempt >= 10) {
+      toast('流水线事件流重连失败，请手动刷新', 'error');
+      return;
+    }
+    const delay = Math.min(15_000, 1000 * 2 ** state.pipelineReconnectAttempt);
+    state.pipelineReconnectAttempt += 1;
+    state.pipelineReconnectTimer = setTimeout(() => {
+      state.pipelineReconnectTimer = null;
       if (state.pipeline?.status === 'RESTARTING' && state.activeReqDir) {
         enterServiceRestartWait({ source: 'pipeline', reqDir: state.activeReqDir });
-      } else if (state.pipeline?.status === 'running' && state.activeReqDir) {
-        refreshPipelineState();
+      } else if (state.pipeline?.status === 'running' && state.activeReqDir && state.pipelineRunId === runId) {
+        connectPipelineStream(runId);
       }
-    }, 1500);
+    }, delay);
   };
 }
 
@@ -1531,8 +1689,15 @@ async function refreshPipelineState({ restartRecovery = false } = {}) {
     const previous = state.pipeline;
     const wasActive = (previous?.status === 'running' || previous?.status === 'RESTARTING') && previous.runId === snapshot.runId;
     state.pipeline = snapshot;
+    state.pendingResume = data.pendingResume || null;
+    renderPendingResume();
     renderPipelinePanel();
     updatePipelineButtons();
+    const snapshotKey = `${state.activeWorkspace}::${reqDir}`;
+    if (state.selfHealLoadedReqDir !== snapshotKey) {
+      state.selfHealLoadedReqDir = snapshotKey;
+      loadSelfHealSnapshots();
+    }
     if (state.reqDetail) renderTaskCards();
     if (snapshot.status === 'RESTARTING') {
       if (!state.restartingWait) {
@@ -2231,6 +2396,14 @@ function bindEvents() {
 
   $('btnStopPipeline').addEventListener('click', () => {
     stopPipeline();
+  });
+
+  $('btnClaimResume').addEventListener('click', () => {
+    claimPendingResume();
+  });
+
+  $('btnRefreshSnapshots').addEventListener('click', () => {
+    loadSelfHealSnapshots();
   });
 
   $('btnCopyAgyPrompt').addEventListener('click', async () => {

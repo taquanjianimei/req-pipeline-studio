@@ -15,59 +15,127 @@ function normalizeRepoPath(raw) {
   return cleaned;
 }
 
+function stripYamlQuotes(value) {
+  return String(value ?? '').trim().replace(/^["']+|["']+$/g, '').trim();
+}
+
+function splitInlineList(raw) {
+  const inner = String(raw ?? '').trim().replace(/^\[/, '').replace(/\]$/, '');
+  return inner ? inner.split(',').map((item) => stripYamlQuotes(item)).filter(Boolean) : [];
+}
+
+// 轻量 frontmatter 解析：只认顶层 key，其余行归入该 key 的 block，交由各自的解码器处理。
+function parseFrontmatterFields(fmLines) {
+  const fields = new Map();
+  let currentKey = '';
+  for (const rawLine of fmLines) {
+    if (/^\s*#/.test(rawLine)) continue;
+    const keyMatch = rawLine.match(/^([A-Za-z0-9_]+)\s*:\s*(.*)$/);
+    if (keyMatch) {
+      currentKey = keyMatch[1];
+      fields.set(currentKey, { inline: keyMatch[2].trim(), block: [] });
+      continue;
+    }
+    if (currentKey && rawLine.trim()) fields.get(currentKey)?.block.push(rawLine);
+  }
+  return fields;
+}
+
+function fieldList(field) {
+  if (!field) return [];
+  const items = [];
+  if (field.inline && field.inline !== '[]') {
+    if (field.inline.startsWith('[')) items.push(...splitInlineList(field.inline));
+    else items.push(stripYamlQuotes(field.inline));
+  }
+  for (const line of field.block || []) {
+    const item = line.match(/^\s*-\s*(.+?)\s*$/);
+    if (item) items.push(stripYamlQuotes(item[1]));
+  }
+  return items.filter(Boolean);
+}
+
+// verify 是对象数组：支持 `- name: x` 起始项、同层 key 续写，以及 argv 的行内/换行两种写法。
+function parseVerifyField(field, taskId) {
+  if (!field) return [];
+  const rawItems = [];
+  let current = null;
+  let itemIndent = -1;
+  for (const line of field.block || []) {
+    const dash = line.match(/^(\s*)-\s*(.*)$/);
+    if (dash && (itemIndent < 0 || dash[1].length <= itemIndent)) {
+      itemIndent = dash[1].length;
+      current = { props: new Map(), argvBlock: [] };
+      rawItems.push(current);
+      const rest = dash[2].trim();
+      const kv = rest.match(/^([A-Za-z0-9_]+)\s*:\s*(.*)$/);
+      if (kv) current.props.set(kv[1], kv[2].trim());
+      else current.props.set('name', stripYamlQuotes(rest));
+      continue;
+    }
+    if (!current) continue;
+    const nestedItem = line.match(/^\s*-\s*(.+?)\s*$/);
+    if (nestedItem) {
+      current.argvBlock.push(stripYamlQuotes(nestedItem[1]));
+      continue;
+    }
+    const kv = line.match(/^\s*([A-Za-z0-9_]+)\s*:\s*(.*)$/);
+    if (kv) current.props.set(kv[1], kv[2].trim());
+  }
+
+  return rawItems.map((raw) => {
+    const name = stripYamlQuotes(raw.props.get('name') || '');
+    if (!name) throw createHttpError(400, `任务 ${taskId} 的 verify 项缺少 name`);
+    const argvRaw = raw.props.get('argv') || '';
+    const argv = raw.argvBlock.length > 0
+      ? raw.argvBlock
+      : (argvRaw.startsWith('[') ? splitInlineList(argvRaw) : (stripYamlQuotes(argvRaw) ? [stripYamlQuotes(argvRaw)] : []));
+    if (argv.length === 0) throw createHttpError(400, `任务 ${taskId} 的 verify(${name}) 缺少 argv`);
+    for (const arg of argv) {
+      if (typeof arg !== 'string' || arg.length === 0 || /[\x00\r\n]/.test(arg)) {
+        throw createHttpError(400, `任务 ${taskId} 的 verify(${name}) argv 必须是非空字符串且不含换行/NUL`);
+      }
+    }
+    const expect = stripYamlQuotes(raw.props.get('expect') || '') || 'exit0';
+    if (expect !== 'exit0') throw createHttpError(400, `任务 ${taskId} 的 verify(${name}) expect 仅支持 exit0`);
+    const timeoutRaw = stripYamlQuotes(raw.props.get('timeout_seconds') ?? raw.props.get('timeoutSeconds') ?? '');
+    const timeoutSeconds = timeoutRaw === '' ? 300 : Number(timeoutRaw);
+    if (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 5 || timeoutSeconds > 1800) {
+      throw createHttpError(400, `任务 ${taskId} 的 verify(${name}) timeout_seconds 必须是 5..1800 的整数`);
+    }
+    const optional = ['true', 'yes', '1'].includes(stripYamlQuotes(raw.props.get('optional') || '').toLowerCase());
+    return { name, argv, expect, timeoutSeconds, optional };
+  });
+}
+
+// glob 转成可视作写冲突边界的路径前缀：`src/providers/*.mjs` → `src/providers`；
+// 纯通配（`*`）退化为 `*`，等价于未声明边界，冲突判定保守串行。
+function globToScopePrefix(glob) {
+  const segments = glob.split('/');
+  const starIndex = segments.findIndex((segment) => segment.includes('*'));
+  if (starIndex === 0) return '*';
+  if (starIndex > 0) return segments.slice(0, starIndex).join('/');
+  return glob;
+}
 /**
- * 解析任务书（Txx.md）的依赖声明与允许修改文件边界：
- * - YAML frontmatter 支持：
- *     depends_on: [T01, T02]
- *   或：
- *     depends_on:
- *       - T01
- *       - T02
- * - 正文「允许修改的文件」章节提取反引号路径或列表项路径。
+ * 解析任务书（Txx.md）的契约：
+ * - YAML frontmatter：id / title / depends_on / allowed_globs / verify / ac（兼容 camelCase 别名）
+ * - 未声明 allowed_globs 时降级解析正文「允许修改的文件」章节，并标记 legacyContract
+ * - 声明未知 depends_on 或非法 verify 时直接抛 400
  */
 export function parseTaskSpecMetadata(taskId, markdownText, validTaskIds = null) {
   const text = String(markdownText || '');
-  const dependsOn = [];
   const allowedFiles = [];
 
   const fmMatch = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
-  if (fmMatch) {
-    const fmLines = fmMatch[1].split(/\r?\n/);
-    let inDependsList = false;
-    for (const line of fmLines) {
-      const inlineMatch = line.match(/^\s*depends_on\s*:\s*\[([^\]]*)\]\s*$/i);
-      if (inlineMatch) {
-        inDependsList = false;
-        for (const item of inlineMatch[1].split(',')) {
-          const dep = item.trim().replace(/^["']|["']$/g, '');
-          if (dep && dep !== taskId) dependsOn.push(dep);
-        }
-        continue;
-      }
-      const singleMatch = line.match(/^\s*depends_on\s*:\s*([A-Za-z0-9_-]+)\s*$/i);
-      if (singleMatch) {
-        inDependsList = false;
-        const dep = singleMatch[1].trim();
-        if (dep && dep !== taskId) dependsOn.push(dep);
-        continue;
-      }
-      if (/^\s*depends_on\s*:\s*$/i.test(line)) {
-        inDependsList = true;
-        continue;
-      }
-      if (inDependsList) {
-        const listItem = line.match(/^\s*-\s*["']?([A-Za-z0-9_-]+)["']?\s*$/);
-        if (listItem) {
-          const dep = listItem[1].trim();
-          if (dep && dep !== taskId) dependsOn.push(dep);
-          continue;
-        }
-        if (line.trim() && !line.trim().startsWith('#')) {
-          inDependsList = false;
-        }
-      }
-    }
-  }
+  const fields = fmMatch ? parseFrontmatterFields(fmMatch[1].split(/\r?\n/)) : new Map();
+  const dependsOn = fieldList(fields.get('depends_on') || fields.get('dependsOn'))
+    .filter((dep) => dep !== taskId);
+  const allowedGlobs = [...new Set(
+    fieldList(fields.get('allowed_globs') || fields.get('allowedGlobs'))
+      .map((glob) => normalizeRepoPath(glob))
+      .filter(Boolean),
+  )];
 
   // 解析「允许修改的文件」/「Allowed Files」章节
   const body = fmMatch ? text.slice(fmMatch[0].length) : text;
@@ -111,14 +179,27 @@ export function parseTaskSpecMetadata(taskId, markdownText, validTaskIds = null)
   }
 
   const validSet = validTaskIds ? new Set(validTaskIds) : null;
-  const uniqueDeps = [...new Set(dependsOn)].filter((d) => !validSet || validSet.has(d));
-  const uniqueFiles = [...new Set(allowedFiles)];
+  if (validSet) {
+    const unknown = [...new Set(dependsOn.filter((dep) => !validSet.has(dep)))];
+    if (unknown.length > 0) {
+      throw createHttpError(400, `任务 ${taskId} 的 depends_on 声明了未知任务：${unknown.join(', ')}`);
+    }
+  }
+  const uniqueFiles = allowedGlobs.length > 0
+    ? [...new Set(allowedGlobs.map(globToScopePrefix))]
+    : [...new Set(allowedFiles)];
 
   return {
     taskId,
-    dependsOn: uniqueDeps,
+    id: stripYamlQuotes(fields.get('id')?.inline || '') || taskId,
+    title: stripYamlQuotes(fields.get('title')?.inline || ''),
+    dependsOn: [...new Set(dependsOn)],
     allowedFiles: uniqueFiles,
+    allowedGlobs,
     hasExplicitScope: uniqueFiles.length > 0,
+    legacyContract: allowedGlobs.length === 0,
+    verify: parseVerifyField(fields.get('verify'), taskId),
+    ac: fieldList(fields.get('ac')),
   };
 }
 

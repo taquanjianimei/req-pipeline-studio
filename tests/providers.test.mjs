@@ -108,6 +108,29 @@ console.log(JSON.stringify({ type: 'result', session_id: 'claude-sid-9', result:
   }
 });
 
+test('Provider capabilities 校验：不支持 effort 或权限模式的 provider 拒绝对应选项', async () => {
+  const claude = new ClaudeCodeProvider();
+  assert.equal(claude.capabilities.supportsEffort, false);
+  assert.equal(claude.capabilities.supportsPermissions, true);
+  assert.throws(
+    () => claude.validateOptions({ effort: 'high' }),
+    (err) => err.statusCode === 400 && /effort/.test(err.message),
+  );
+  assert.deepEqual(claude.validateOptions({ mode: 'plan' }), { mode: 'plan' });
+
+  const textOnly = new GenericCliProvider({
+    id: 'text-only',
+    command: process.execPath,
+    buildArgs: (prompt) => ['-e', `console.log(${JSON.stringify(prompt)})`],
+  });
+  assert.equal(textOnly.capabilities.supportsPermissions, false);
+  assert.throws(
+    () => textOnly.validateOptions({ mode: 'plan' }),
+    (err) => err.statusCode === 400 && /权限模式/.test(err.message),
+  );
+  assert.deepEqual(textOnly.validateOptions({ model: 'm1' }), { model: 'm1' });
+});
+
 test('CodexProvider 参数构建、JSONL 解析与端到端 mock 运行', async () => {
   const freshArgs = buildCodexArgs('implement T01', {
     model: 'gpt-5.4',
@@ -429,4 +452,94 @@ test('POST /api/dsh/channels/probe-models 按协议与 API Key 获取远程可�
     await new Promise((resolve) => server.close(resolve));
     await new Promise((resolve) => mockGateway.close(resolve));
   }
+});
+
+test('Claude assistant/result 事件保留完整 fullText，展示文本截断到 500', () => {
+  const longText = 'A'.repeat(900);
+  const assistant = parseClaudeStreamLine(JSON.stringify({
+    type: 'assistant',
+    session_id: 'sid-full-text',
+    message: { content: [{ type: 'text', text: longText }] },
+  }));
+  assert.equal(assistant.kind, 'assistant');
+  assert.equal(assistant.sessionId, 'sid-full-text');
+  assert.equal(assistant.fullText, longText);
+  assert.equal(assistant.text.length, 500);
+
+  const result = parseClaudeStreamLine(JSON.stringify({ type: 'result', result: longText }));
+  assert.equal(result.kind, 'result');
+  assert.equal(result.fullText, longText);
+  assert.equal(result.text, longText);
+});
+
+test('GenericCliProvider 只把正文事件累加进 finalText', async () => {
+  const lines = [
+    { kind: 'init', text: 'INIT 噪声' },
+    { kind: 'assistant', text: '正文预览', fullText: '完整正文' },
+    { kind: 'tool_use', text: 'TOOL 噪声' },
+  ];
+  const provider = new GenericCliProvider({
+    id: 'final-text-test',
+    command: process.execPath,
+    buildArgs: () => ['-e', `for (const line of ${JSON.stringify(lines.map((line) => JSON.stringify(line)))}) console.log(line);`],
+    parseLine: (line) => JSON.parse(line),
+  });
+  const res = await provider.spawn({ workDir: tempRoot, prompt: 'ignored' }).promise;
+  assert.equal(res.ok, true);
+  assert.equal(res.finalText, '完整正文');
+});
+
+test('appendTail 只保留尾部并拒绝无限增长', async () => {
+  const { appendTail } = await import('../src/providers/generic-cli.mjs');
+  const tail = appendTail('a'.repeat(300), 'b', 256);
+  assert.equal(tail.length, 256);
+  assert.ok(tail.endsWith('b'));
+  assert.equal(appendTail('', 'x', 10), 'x');
+});
+
+test('dsh: pwsh 不可用（spawn error）时立即收尾，不等待超时', { timeout: 15_000 }, async () => {
+  const { runDshProcess } = await import('../src/providers/dsh.mjs');
+  const runsDir = path.join(tempRoot, 'dsh-enoent-runs');
+  const workDir = path.join(tempRoot, 'dsh-enoent-work');
+  await fs.mkdir(runsDir, { recursive: true });
+  await fs.mkdir(workDir, { recursive: true });
+
+  const previousPath = process.env.PATH;
+  const events = [];
+  process.env.PATH = path.join(tempRoot, 'no-such-pwsh-dir');
+  try {
+    const startedAt = Date.now();
+    const result = await runDshProcess(
+      { taskId: 'T01', workDir, logFiles: [] },
+      {
+        args: ['-NoProfile', '-File', path.join(tempRoot, 'missing-run-dsh.ps1')],
+        phase: 'initial',
+        idleMs: 1000,
+        hardMs: 120_000,
+        runsDir,
+        emit: (event) => events.push(event),
+      },
+    );
+    const elapsed = Date.now() - startedAt;
+    assert.ok(elapsed < 3000, `spawn error 应在 3s 内收尾，实际 ${elapsed}ms`);
+    assert.notEqual(result.exitCode, 0);
+    assert.equal(result.timeoutKind, 'none');
+    assert.ok(events.some((event) => event.kind === 'spawn_error'), '应记录 spawn_error 事件');
+  } finally {
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+  }
+});
+
+test('registerCustomProviders 不覆盖内置 dsh，单条非法配置跳过', async () => {
+  const { registerCustomProviders } = await import('../src/providers/custom.mjs');
+  const registry = createDefaultProviderRegistry();
+  const originalDsh = registry.get('dsh');
+  const registered = registerCustomProviders(registry, [
+    { id: 'dsh', command: 'totally-not-dsh' },
+    { id: 'broken-without-command' },
+    { id: 'ok-agent', command: 'echo' },
+  ]);
+  assert.deepEqual(registered, ['ok-agent']);
+  assert.equal(registry.get('dsh'), originalDsh, '内置 dsh 实例必须保持不变');
 });

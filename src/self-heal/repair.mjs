@@ -19,6 +19,7 @@ import { resolveInside, writeFileAtomic, writeJsonAtomic } from '../infra/fs-saf
 import { killProcessTree, parseLastJsonLine, runProcess } from '../infra/process.mjs';
 import { buildDshEnv, resolveRunDshScript } from '../providers/dsh.mjs';
 import { collectSelfHealDiagnosisContext, readTextTailLines } from './diagnose.mjs';
+import { captureWorkspaceSnapshot } from './snapshot.mjs';
 
 function resolveResumeDir(dir) {
   const raw = typeof dir === 'string' && dir.trim() ? dir.trim() : (process.env.PANEL_RESUME_DIR || '').trim();
@@ -31,6 +32,11 @@ function resumeCheckpointPath(port, dir) {
 
 function resumeClaimingPath(port, dir) {
   return path.join(resolveResumeDir(dir), `.panel-resume-${port}.claiming.json`);
+}
+
+// confirm 闸门下的“待人工确认”副本：检查点本体保留，只有 pending 文件用于状态展示与认领。
+function resumePendingPath(port, dir) {
+  return path.join(resolveResumeDir(dir), `.panel-resume-${port}.pending.json`);
 }
 
 // createdAt/expiresAt 只在这一处生成，TTL 语义不会散落到调用方。
@@ -132,6 +138,22 @@ async function executeSelfHealRepair({
   if (model) args.push('-Model', model);
   if (dshEffort) args.push('-ReasoningEffort', dshEffort);
 
+  // 启动修复进程前先落确定性快照：失败也继续自愈，只是回滚能力受限（不阻塞）。
+  try {
+    const snapshot = await captureWorkspaceSnapshot({ workDir, runsDir, snapshotId: repairTaskId });
+    emit({
+      level: 'info',
+      kind: 'self_heal_snapshot_captured',
+      text: `已记录自愈前快照 ${repairTaskId}（已修改 ${snapshot.preExistingDirty.length} 个、未跟踪 ${snapshot.preExistingUntracked.length} 个文件${snapshot.truncated ? '，超出上限部分未备份' : ''}）`,
+    });
+  } catch (err) {
+    emit({
+      level: 'warn',
+      kind: 'self_heal_snapshot_failed',
+      text: `自愈前快照记录失败（${err?.message || err}），回滚可能不完整`,
+    });
+  }
+
   emit({
     level: 'warn',
     kind: 'self_heal_repair_start',
@@ -173,7 +195,16 @@ async function executeSelfHealRepair({
       : `任务 ${taskId} ${reason}`,
   });
 
-  return { ok, cancelled, repairTaskId, reportRel, reason, category: diagnosis.category, summary: diagnosis.summary };
+  return {
+    ok,
+    cancelled,
+    repairTaskId,
+    snapshotId: repairTaskId,
+    reportRel,
+    reason,
+    category: diagnosis.category,
+    summary: diagnosis.summary,
+  };
 }
 
 // B2：脱离式重启。stdio:'ignore' + detached + unref，父进程退出后由 toggle.ps1 接管拉起新实例。
@@ -243,6 +274,7 @@ export {
   resolveResumeDir,
   resumeCheckpointPath,
   resumeClaimingPath,
+  resumePendingPath,
   writeResumeCheckpointAtomic,
   buildSelfHealRepairPrompt,
   executeSelfHealRepair,

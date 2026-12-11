@@ -127,6 +127,16 @@ export function validateStageRouting(rawStages) {
   return stages;
 }
 
+export function validateGlobList(raw, field) {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) throw createHttpError(400, `${field} 必须是字符串数组`);
+  return raw.map((item, index) => {
+    const normalized = normalizeConfigString(item, `${field}[${index}]`, { maxLength: 240 });
+    if (!normalized) throw createHttpError(400, `${field}[${index}] 不能为空`);
+    return normalized;
+  });
+}
+
 export function validateReqConfig(input = {}) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw createHttpError(400, 'advancedConfig 必须是对象');
@@ -146,7 +156,10 @@ export function validateReqConfig(input = {}) {
     agyMaxRetries: normalizeConfigInteger(input.agyMaxRetries, 'agyMaxRetries', { min: 0, max: 2 }),
     taskOverrides: validateTaskOverrides(input.taskOverrides, dshProvider || 'compc'),
     autoSelfHeal: normalizeConfigBoolean(input.autoSelfHeal, 'autoSelfHeal', true),
+    selfHealResumeMode: normalizeConfigString(input.selfHealResumeMode, 'selfHealResumeMode', { allowed: ['auto', 'confirm'] }) || 'auto',
     maxParallelTasks: normalizeConfigInteger(input.maxParallelTasks, 'maxParallelTasks', { min: 1, max: PIPELINE_MAX_PARALLEL_TASKS_LIMIT }),
+    scopeEnforcement: normalizeConfigString(input.scopeEnforcement, 'scopeEnforcement', { allowed: ['warn', 'strict'] }) || 'warn',
+    scopeIgnoreGlobs: validateGlobList(input.scopeIgnoreGlobs, 'scopeIgnoreGlobs'),
     ...(Object.keys(stages).length > 0 ? { stages } : {}),
   };
   const effectiveIdle = config.dshIdleTimeoutSeconds ?? DSH_IDLE_TIMEOUT_DEFAULT;

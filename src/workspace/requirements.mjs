@@ -280,6 +280,15 @@ async function listRequirementDetails(workDir, reqDir) {
   }
 
   const reqConfig = await readReqConfig(reqRoot);
+  const evidencePath = path.join(runsDir, 'verify-evidence.json');
+  let verifyEvidence = null;
+  if (fsSync.existsSync(evidencePath)) {
+    try {
+      verifyEvidence = JSON.parse(await fs.readFile(evidencePath, 'utf8'));
+    } catch {
+      verifyEvidence = null;
+    }
+  }
   const tasksWithEffectiveDsh = tasks.map((task) => ({
     ...task,
     effectiveDsh: toEffectiveDshView(resolveEffectiveTaskDsh(reqConfig, task.taskId)),
@@ -296,6 +305,7 @@ async function listRequirementDetails(workDir, reqDir) {
     logs,
     sessions,
     runningJobs,
+    verifyEvidence,
   };
 }
 

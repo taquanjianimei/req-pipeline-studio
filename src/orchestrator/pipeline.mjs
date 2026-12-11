@@ -7,12 +7,13 @@ import {
   PORT,
 } from '../config/constants.mjs';
 import { readReqConfig, resolveEffectiveTaskDsh } from '../config/req-config.mjs';
-import { readTextSafe } from '../infra/fs-safe.mjs';
+import { readTextSafe, resolveInside, writeFileAtomic } from '../infra/fs-safe.mjs';
 import { killProcessTree } from '../infra/process.mjs';
-import { formatDagPlanSummary, loadTaskDagPlan } from './dag.mjs';
+import { formatDagPlanSummary, loadTaskDagPlan, parseTaskSpecMetadata } from './dag.mjs';
+import { captureChangedFiles, evaluateTaskScope } from './scope-guard.mjs';
 import { defaultProviderRegistry } from '../providers/registry.mjs';
 import { generateSummarySafely, parseStatus } from '../workspace/requirements.mjs';
-import { readSessionsFile } from '../self-heal/diagnose.mjs';
+import { readSessionsFile, writeSessionsFileAtomic } from '../self-heal/diagnose.mjs';
 import { resumeCheckpointPath } from '../self-heal/repair.mjs';
 import { startDshJob } from '../self-heal/job-runner.mjs';
 import {
@@ -21,6 +22,7 @@ import {
   buildVerificationPrompt,
   buildVerificationRetryPrompt,
 } from './prompts.mjs';
+import { formatVerifyFailureFeedback, runVerificationCommands } from './verify-runner.mjs';
 import {
   assertPipelineActive,
   extractReworkTaskIds,
@@ -164,6 +166,34 @@ async function executeVerification(run, taskIds) {
   const maxRetries = Number.isInteger(run.agyMaxRetries) ? run.agyMaxRetries : AGY_MAX_RETRIES_DEFAULT;
   run.verifyingCount += 1;
   await persistPipelineState(run);
+
+  // 先跑任务书声明的客观验收命令：失败即短路返工，不再消耗一次 agy 独立验收。
+  const taskSpecs = [];
+  for (const taskId of taskIds) {
+    const text = await fs.readFile(path.join(run.reqRoot, 'tasks', `${taskId}.md`), 'utf8').catch(() => '');
+    if (text) taskSpecs.push(parseTaskSpecMetadata(taskId, text, taskIds));
+  }
+  const evidence = await runVerificationCommands({
+    workDir: run.workDir,
+    reqRoot: run.reqRoot,
+    taskSpecs,
+    isCancelled: () => run.cancelRequested === true,
+    onEvent: (event) => pushPipelineEvent(run, { ...event, phase: run.phase }),
+  });
+  assertPipelineActive(run);
+  const passedCount = evidence.results.filter((item) => item.passed).length;
+  pushPipelineEvent(run, {
+    kind: 'verify_commands_done',
+    level: evidence.commandsStatus === 'FAILED' ? 'warn' : 'info',
+    text: `客观验收命令：${evidence.commandsStatus}（通过 ${passedCount}/${evidence.results.length}）`,
+    status: evidence.commandsStatus,
+  });
+  if (evidence.commandsStatus === 'FAILED') {
+    const feedback = formatVerifyFailureFeedback(evidence);
+    run.lastVerifyText = feedback;
+    return { verdict: 'FAILED', source: 'verify_commands', failedTaskIds: evidence.failedTaskIds, feedback };
+  }
+
   for (let attempt = 0; ; attempt += 1) {
     const result = await runAgyStage(run, {
       role: '验收',
@@ -206,6 +236,80 @@ async function executeVerification(run, taskIds) {
     });
     return verdict;
   }
+}
+
+function buildCodingPrompt(run, taskId, feedbackText) {
+  const reqBase = `.workflow/reqs/${run.reqDir}`;
+  const parts = [
+    `请执行任务书 ${reqBase}/tasks/${taskId}.md。`,
+    `先阅读任务书与 ${reqBase}/02-prd.md，按任务书要求完成代码修改并自测。`,
+    `完成后将执行报告写入 ${reqBase}/runs/${taskId}-report.md，注明改动的文件与自测命令结果。`,
+  ];
+  if (feedbackText) parts.push(`返工反馈：\n${feedbackText}`);
+  return parts.join('\n\n');
+}
+
+async function runProviderCodingTask(run, taskId, routing, feedbackText) {
+  const { providerId, provider, stageConfig } = routing;
+  const runsDir = path.join(run.reqRoot, 'runs');
+  const reportRel = `.workflow/reqs/${run.reqDir}/runs/${taskId}-report.md`;
+  const reportFull = resolveInside(run.reqRoot, `runs/${taskId}-report.md`);
+  const options = {
+    ...(stageConfig.mode ? { mode: stageConfig.mode } : {}),
+    ...(stageConfig.model ? { model: stageConfig.model } : {}),
+    ...(stageConfig.effort ? { effort: stageConfig.effort } : {}),
+  };
+  const handle = provider.spawn({
+    workDir: run.workDir,
+    prompt: buildCodingPrompt(run, taskId, feedbackText),
+    options,
+    timeoutMs: Math.max(1, Number(run.hardTimeoutSeconds) || 3600) * 1000,
+    onEvent: (event) => {
+      pushPipelineEvent(run, {
+        source: providerId,
+        level: event.level,
+        kind: event.kind,
+        text: event.text,
+        taskId,
+        phase: run.phase,
+      });
+    },
+  });
+  run.activeChild = { type: providerId, handle };
+  if (run.activeChildren instanceof Map) run.activeChildren.set(taskId, { type: providerId, handle });
+  let result;
+  try {
+    result = await handle.promise;
+  } finally {
+    if (run.activeChild?.handle === handle) run.activeChild = null;
+    if (run.activeChildren instanceof Map && run.activeChildren.get(taskId)?.handle === handle) {
+      run.activeChildren.delete(taskId);
+    }
+  }
+  assertPipelineActive(run);
+
+  if (result?.ok === true) {
+    const existingReport = await readTextSafe(reportFull);
+    if (!String(existingReport || '').trim()) {
+      const body = String(result.finalText || '').trim()
+        || `任务 ${taskId} 已执行完成，但外部 Provider 未返回报告正文。`;
+      await writeFileAtomic(reportFull, `${body}\n`);
+    }
+    const sessions = await readSessionsFile(runsDir).catch(() => ({}));
+    const existing = sessions[taskId] && typeof sessions[taskId] === 'object' ? sessions[taskId] : {};
+    sessions[taskId] = {
+      ...existing,
+      session_id: result.sessionId || existing.session_id || '',
+      ok: true,
+      provider: providerId,
+      model: stageConfig.model || existing.model || '',
+      report_source: 'external',
+      report_file: reportRel,
+      updated_at: new Date().toISOString(),
+    };
+    await writeSessionsFileAtomic(runsDir, sessions);
+  }
+  return { ...result, report_source: 'external' };
 }
 
 async function executeSinglePipelineTask(run, taskId, sessions, { rework = false } = {}) {
@@ -255,51 +359,70 @@ async function executeSinglePipelineTask(run, taskId, sessions, { rework = false
   await persistPipelineState(run);
 
   const taskConfig = await readReqConfig(run.reqRoot);
-  const effectiveDsh = resolveEffectiveTaskDsh(taskConfig, taskId, run.dshExplicit);
-  const job = startDshJob({
-    workDir: run.workDir,
-    reqDir: run.reqDir,
-    taskId,
-    sessionId,
-    feedback: resumeFeedback?.content || (rework ? (run.lastVerifyText || '') : ''),
-    provider: effectiveDsh.dshOptions.provider,
-    model: effectiveDsh.dshOptions.model,
-    dshEffort: effectiveDsh.dshOptions.dshEffort,
-    permissionMode: run.permissionMode,
-    approvalPolicy: run.approvalPolicy,
-    idleTimeoutSeconds: run.idleTimeoutSeconds,
-    hardTimeoutSeconds: run.hardTimeoutSeconds,
-    autoWrapUp: run.autoWrapUp,
-    dshMaxResumeRetries: run.dshMaxResumeRetries,
-    autoSelfHeal: run.autoSelfHeal !== false,
-    resetSelfHealOnNewSession: !resumeFeedback && !String(sessionId || '').trim(),
-    triggerSource: 'pipeline',
-    port: run.port ?? PORT,
-    resumeDir: run.resumeDir,
-    restartService: run.restartService,
-    pipelineRun: run,
-    isCancelled: () => run.cancelRequested === true,
-    onEvent: (event) => {
-      pushPipelineEvent(run, {
-        source: 'dsh',
-        level: event.level,
-        kind: event.kind,
-        text: event.text,
-        taskId,
-        phase: run.phase,
-      });
-    },
+  const feedbackText = resumeFeedback?.content || (rework ? (run.lastVerifyText || '') : '');
+  const taskSpecText = await fs.readFile(path.join(run.reqRoot, 'tasks', `${taskId}.md`), 'utf8').catch(() => '');
+  const taskSpec = taskSpecText ? parseTaskSpecMetadata(taskId, taskSpecText, null) : null;
+  const scopeGlobs = Array.isArray(taskSpec?.allowedGlobs) ? taskSpec.allowedGlobs : [];
+  const scopeBaseline = scopeGlobs.length > 0 ? await captureChangedFiles(run.workDir) : null;
+  // 显式 provider 只有命中已注册的 Agent Provider 时才作为首选（compc/wb 等是 DSH 渠道名，不参与路由）。
+  const explicitAgentProvider = run.dshExplicit?.provider && defaultProviderRegistry.has(run.dshExplicit.provider)
+    ? run.dshExplicit.provider
+    : undefined;
+  const routing = defaultProviderRegistry.resolveForStage('coding', taskConfig, {
+    providerId: explicitAgentProvider,
   });
-  run.activeChild = { type: 'dsh', job };
-  if (run.activeChildren instanceof Map) run.activeChildren.set(taskId, { type: 'dsh', job });
   let finishedJob;
-  try {
-    finishedJob = await job.donePromise;
-  } finally {
-    if (run.activeChild?.job === job) run.activeChild = null;
-    if (run.activeChildren instanceof Map && run.activeChildren.get(taskId)?.job === job) {
-      run.activeChildren.delete(taskId);
+  if (routing.providerId === 'dsh') {
+    const effectiveDsh = resolveEffectiveTaskDsh(taskConfig, taskId, run.dshExplicit);
+    const job = startDshJob({
+      workDir: run.workDir,
+      reqDir: run.reqDir,
+      taskId,
+      sessionId,
+      feedback: feedbackText,
+      provider: effectiveDsh.dshOptions.provider,
+      model: effectiveDsh.dshOptions.model,
+      dshEffort: effectiveDsh.dshOptions.dshEffort,
+      permissionMode: run.permissionMode,
+      approvalPolicy: run.approvalPolicy,
+      idleTimeoutSeconds: run.idleTimeoutSeconds,
+      hardTimeoutSeconds: run.hardTimeoutSeconds,
+      autoWrapUp: run.autoWrapUp,
+      dshMaxResumeRetries: run.dshMaxResumeRetries,
+      autoSelfHeal: run.autoSelfHeal !== false,
+      resetSelfHealOnNewSession: !resumeFeedback && !String(sessionId || '').trim(),
+      triggerSource: 'pipeline',
+      port: run.port ?? PORT,
+      resumeDir: run.resumeDir,
+      restartService: run.restartService,
+      pipelineRun: run,
+      isCancelled: () => run.cancelRequested === true,
+      onEvent: (event) => {
+        pushPipelineEvent(run, {
+          source: 'dsh',
+          level: event.level,
+          kind: event.kind,
+          text: event.text,
+          taskId,
+          phase: run.phase,
+        });
+      },
+    });
+    run.activeChild = { type: 'dsh', job };
+    if (run.activeChildren instanceof Map) run.activeChildren.set(taskId, { type: 'dsh', job });
+    try {
+      finishedJob = await job.donePromise;
+    } finally {
+      if (run.activeChild?.job === job) run.activeChild = null;
+      if (run.activeChildren instanceof Map && run.activeChildren.get(taskId)?.job === job) {
+        run.activeChildren.delete(taskId);
+      }
     }
+  } else {
+    finishedJob = {
+      result: await runProviderCodingTask(run, taskId, routing, feedbackText),
+      exitCode: 0,
+    };
   }
 
   if (finishedJob.restartPending === true) {
@@ -341,6 +464,47 @@ async function executeSinglePipelineTask(run, taskId, sessions, { rework = false
     throw new Error(`任务 ${taskId} 执行失败：${reason}`);
   }
 
+  if (scopeBaseline) {
+    const scope = await evaluateTaskScope({
+      workDir: run.workDir,
+      reqDir: run.reqDir,
+      allowedGlobs: scopeGlobs,
+      beforeSnapshot: scopeBaseline,
+      ignoreGlobs: Array.isArray(taskConfig.scopeIgnoreGlobs) ? taskConfig.scopeIgnoreGlobs : [],
+    });
+    if (scope.checked && scope.violations.length > 0) {
+      const strict = (taskConfig.scopeEnforcement || 'warn') === 'strict';
+      run.taskStates[taskId] = {
+        ...run.taskStates[taskId],
+        scopeViolations: scope.violations,
+        scopeChecked: true,
+      };
+      pushPipelineEvent(run, {
+        kind: 'scope_violation',
+        level: strict ? 'error' : 'warn',
+        taskId,
+        text: `任务 ${taskId} 修改越界（${scope.violations.length} 个文件）：${scope.violations.join('、')}`,
+      });
+      if (strict) {
+        run.taskStates[taskId] = {
+          ...run.taskStates[taskId],
+          status: 'failed',
+          ok: false,
+          finishedAt: new Date().toISOString(),
+          error: `变更范围越界：${scope.violations.join('、')}`,
+        };
+        pushPipelineEvent(run, {
+          kind: 'task_failed',
+          level: 'error',
+          taskId,
+          text: `任务 ${taskId} 修改越界，strict 模式已阻断`,
+        });
+        await persistPipelineState(run);
+        throw new Error(`任务 ${taskId} 修改越界：${scope.violations.join('、')}`);
+      }
+    }
+  }
+
   run.taskStates[taskId] = {
     ...run.taskStates[taskId],
     status: 'passed',
@@ -366,6 +530,8 @@ async function abortRunningSiblings(run) {
       if (child.job.child?.pid) {
         try { await killProcessTree(child.job.child.pid); } catch { /* ignore */ }
       }
+    } else if (child?.handle?.kill) {
+      try { await child.handle.kill(); } catch { /* ignore */ }
     }
   }
 }
@@ -459,8 +625,9 @@ async function runPipeline(run) {
         'VERIFYING',
         run.reworkRound > 0 ? `第 ${run.reworkRound} 轮返工后复验` : '开始独立验收',
       );
-      const verdict = await executeVerification(run, taskIds);
+      const verdictResult = await executeVerification(run, taskIds);
       assertPipelineActive(run);
+      const verdict = typeof verdictResult === 'string' ? verdictResult : verdictResult.verdict;
 
       if (verdict === 'PASSED') {
         await generateSummarySafely(run, 'PASSED');
@@ -487,7 +654,9 @@ async function runPipeline(run) {
         'REWORK_LOOP',
         `独立验收失败，开始第 ${run.reworkRound}/${run.maxReworkRounds} 轮返工`,
       );
-      const targets = extractReworkTaskIds(run.lastVerifyText || '', taskIds);
+      const targets = Array.isArray(verdictResult?.failedTaskIds) && verdictResult.failedTaskIds.length > 0
+        ? verdictResult.failedTaskIds
+        : extractReworkTaskIds(run.lastVerifyText || '', taskIds);
       pushPipelineEvent(run, {
         kind: 'rework_targets',
         level: 'warn',
@@ -539,6 +708,9 @@ function createPipelineRun({ workDir, reqDir, reqRoot, mode, options, maxReworkR
     lastError: null,
     lastVerifyText: '',
     events: [],
+    nextSeq: 1,
+    eventWriteChain: Promise.resolve(),
+    eventsJsonlTruncated: false,
     clients: new Set(),
     heartbeat: null,
     activeChild: null,

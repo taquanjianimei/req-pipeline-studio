@@ -57,7 +57,12 @@ export const DEFAULT_REQ_CONFIG = {
   agyMaxRetries: null,
   taskOverrides: {},
   autoSelfHeal: true,
+  // 自愈重启后的检查点认领方式：auto=启动即自动续跑，confirm=需人工确认。
+  selfHealResumeMode: 'auto',
   maxParallelTasks: null,
+  // 任务边界门禁：warn=记录越界并放行，strict=越界任务直接判失败。
+  scopeEnforcement: 'warn',
+  scopeIgnoreGlobs: [],
   // 可选阶段路由：缺省时自动回落到旧版 agy/dsh 配置，保证向后兼容。
   stages: {},
 };
@@ -65,6 +70,9 @@ export const DEFAULT_REQ_CONFIG = {
 export const PIPELINE_MODES = ['full', 'plan_only', 'tasks_only', 'verify_only', 'resume'];
 export const PIPELINE_TERMINAL_STATUSES = new Set(['PASSED', 'FAILED', 'BLOCKED', 'CANCELLED']);
 export const PIPELINE_EVENT_LIMIT = 800;
+export const PIPELINE_EVENT_TEXT_LIMIT = 4096;
+export const PIPELINE_EVENTS_JSONL_MAX_BYTES = 20 * 1024 * 1024;
+export const PIPELINE_EVENTS_JSONL_KEEP = 20;
 export const PIPELINE_DEFAULT_MAX_REWORK_ROUNDS = 2;
 export const PIPELINE_MAX_PARALLEL_TASKS_LIMIT = 4;
 export const LOCAL_HOSTNAMES = new Set(['127.0.0.1', 'localhost']);

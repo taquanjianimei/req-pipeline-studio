@@ -138,9 +138,13 @@ export function registerCustomProviders(registry, specs = []) {
   if (!Array.isArray(specs)) return [];
   const registered = [];
   for (const spec of specs) {
-    const provider = createCustomCliProvider(spec);
-    registry.register(provider);
-    registered.push(provider.id);
+    try {
+      // 走 registerCustom：内置 id 一律拒绝，避免自定义配置把 agy/dsh/claude/codex 覆盖掉。
+      const provider = registry.registerCustom(spec);
+      registered.push(provider.id);
+    } catch (err) {
+      console.warn(`[providers] 跳过非法自定义 provider ${spec?.id ?? '(unknown)'}: ${err?.message || err}`);
+    }
   }
   return registered;
 }

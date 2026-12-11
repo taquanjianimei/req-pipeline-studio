@@ -2,13 +2,17 @@ import fs from 'node:fs/promises';
 import { defaultRuntime } from './runtime.mjs';
 import { killProcessTree } from '../infra/process.mjs';
 import path from 'node:path';
-import { PIPELINE_EVENT_LIMIT } from '../config/constants.mjs';
+import { PIPELINE_EVENT_LIMIT, PIPELINE_EVENT_TEXT_LIMIT, PIPELINE_EVENTS_JSONL_KEEP, PIPELINE_EVENTS_JSONL_MAX_BYTES } from '../config/constants.mjs';
 import { isSafeTaskId, readTextSafe, resolveInside, writeJsonAtomic } from '../infra/fs-safe.mjs';
 
 const { activeJobs, activePipelines } = defaultRuntime;
 
 function pipelineStateFilePath(reqRoot) {
   return path.join(reqRoot, 'runs', 'pipeline-state.json');
+}
+
+function pipelineEventsFilePath(reqRoot, runId) {
+  return path.join(reqRoot, 'runs', `${runId}-events.jsonl`);
 }
 
 async function writePipelineStateAtomic(reqRoot, stateObj) {
@@ -34,6 +38,7 @@ function buildPipelineSnapshot(run) {
     error: run.lastError || null,
     tasks: Object.values(run.taskStates),
     taskStates: run.taskStates,
+    lastSeq: run.nextSeq ? run.nextSeq - 1 : 0,
   };
 }
 
@@ -77,14 +82,38 @@ function persistPipelineState(run, { force = false } = {}) {
   return write;
 }
 
+function appendPipelineEventJsonl(run, item) {
+  if (!run?.reqRoot || !run?.runId) return;
+  const file = pipelineEventsFilePath(run.reqRoot, run.runId);
+  run.eventWriteChain = (run.eventWriteChain || Promise.resolve())
+    .catch(() => {})
+    .then(async () => {
+      const stat = await fs.stat(file).catch(() => null);
+      if (stat && stat.size > PIPELINE_EVENTS_JSONL_MAX_BYTES) {
+        if (run.eventsJsonlTruncated) return;
+        run.eventsJsonlTruncated = true;
+        const marker = { ...item, level: 'warn', kind: 'events_truncated', text: '事件日志超过 20MB，后续事件仅保留内存' };
+        await fs.appendFile(file, `${JSON.stringify(marker)}\n`, 'utf8').catch(() => {});
+        return;
+      }
+      await fs.appendFile(file, `${JSON.stringify(item)}\n`, 'utf8').catch(() => {});
+    });
+}
+
 function pushPipelineEvent(run, event) {
   if (!run) return;
+  const seq = run.nextSeq || 1;
+  run.nextSeq = seq + 1;
+  const rawText = String(event.text ?? '');
   const item = {
+    seq,
     ts: new Date().toISOString(),
     source: event.source || 'pipeline',
     level: event.level || 'info',
     kind: event.kind || 'log',
-    text: String(event.text ?? ''),
+    text: rawText.length > PIPELINE_EVENT_TEXT_LIMIT
+      ? `${rawText.slice(0, PIPELINE_EVENT_TEXT_LIMIT)}…[truncated]`
+      : rawText,
     phase: event.phase || run.phase,
   };
   if (event.taskId) item.taskId = event.taskId;
@@ -92,7 +121,8 @@ function pushPipelineEvent(run, event) {
   run.events.push(item);
   if (run.events.length > PIPELINE_EVENT_LIMIT) run.events.shift();
   run.lastActivityAt = item.ts;
-  const payload = `data: ${JSON.stringify(item)}\n\n`;
+  appendPipelineEventJsonl(run, item);
+  const payload = `id: ${seq}\ndata: ${JSON.stringify(item)}\n\n`;
   for (const res of [...run.clients]) {
     try {
       res.write(payload);
@@ -100,6 +130,48 @@ function pushPipelineEvent(run, event) {
       run.clients.delete(res);
     }
   }
+}
+
+async function readPipelineEventsSince(reqRoot, runId, sinceSeq = 0) {
+  const since = Number.isFinite(Number(sinceSeq)) ? Math.max(0, Math.floor(Number(sinceSeq))) : 0;
+  const run = activePipelines.get(runId);
+  const sameRun = run && run.runId === runId && path.resolve(run.reqRoot) === path.resolve(reqRoot);
+  if (sameRun) {
+    const earliest = run.events[0]?.seq;
+    if (!earliest || since >= earliest - 1) {
+      return run.events.filter((event) => event.seq > since);
+    }
+  }
+  const file = pipelineEventsFilePath(reqRoot, runId);
+  const text = await fs.readFile(file, 'utf8').catch(() => '');
+  if (!text) return sameRun ? run.events.filter((event) => event.seq > since) : [];
+  const events = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try {
+      const parsed = JSON.parse(line);
+      if (Number.isInteger(parsed.seq) && parsed.seq > since) events.push(parsed);
+    } catch { /* 跳过损坏行 */ }
+  }
+  return events;
+}
+
+async function pruneRunsJsonl(runsDir, { keep = PIPELINE_EVENTS_JSONL_KEEP } = {}) {
+  const entries = await fs.readdir(runsDir, { withFileTypes: true }).catch(() => []);
+  const files = [];
+  for (const entry of entries) {
+    if (!entry.isFile() || !/\.jsonl$/i.test(entry.name)) continue;
+    const filePath = path.join(runsDir, entry.name);
+    const stat = await fs.stat(filePath).catch(() => null);
+    if (stat) files.push({ filePath, mtimeMs: stat.mtimeMs });
+  }
+  files.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const removed = [];
+  for (const file of files.slice(Math.max(0, keep))) {
+    await fs.rm(file.filePath, { force: true }).catch(() => {});
+    removed.push(path.basename(file.filePath));
+  }
+  return { kept: files.slice(0, keep).map((file) => path.basename(file.filePath)), removed };
 }
 
 function closePipelineClients(run) {
@@ -125,15 +197,22 @@ function finalizePipeline(run, status, { text = '', error = '' } = {}) {
   if (error) run.lastError = error;
 
   run.finalizePromise = (async () => {
-    const child = run.activeChild;
+    const children = [];
+    if (run.activeChild) children.push(run.activeChild);
+    if (run.activeChildren instanceof Map) children.push(...run.activeChildren.values());
     run.activeChild = null;
-    if (child?.handle) {
-      try { await child.handle.kill(); } catch { /* already exited */ }
-    }
-    if (child?.job) {
-      child.job.killRequested = true;
-      if (child.job.child?.pid) {
-        try { await killProcessTree(child.job.child.pid); } catch { /* already exited */ }
+    if (run.activeChildren instanceof Map) run.activeChildren.clear();
+
+    // 流水线结束必须把所有仍在跑的子进程收干净，避免 live 状态与真实进程脱节。
+    for (const child of children) {
+      if (child?.handle) {
+        try { await child.handle.kill(); } catch { /* already exited */ }
+      }
+      if (child?.job) {
+        child.job.killRequested = true;
+        if (child.job.child?.pid) {
+          try { await killProcessTree(child.job.child.pid); } catch { /* already exited */ }
+        }
       }
     }
 
@@ -198,6 +277,8 @@ export {
   readPipelineState,
   persistPipelineState,
   pushPipelineEvent,
+  readPipelineEventsSince,
+  pruneRunsJsonl,
   closePipelineClients,
   finalizePipeline,
   setPipelinePhase,

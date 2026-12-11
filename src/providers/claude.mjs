@@ -39,10 +39,13 @@ export function parseClaudeStreamLine(line) {
       }
     }
     if (texts.length > 0) {
+      const fullText = texts.join('\n');
       return {
         level: 'info',
         kind: 'assistant',
-        text: texts.join('\n').slice(0, 500),
+        text: fullText.slice(0, 500),
+        // 预览截断只影响展示，finalText 必须拿到完整正文。
+        fullText,
         sessionId,
       };
     }
@@ -70,6 +73,7 @@ export function parseClaudeStreamLine(line) {
       level: isError ? 'error' : 'success',
       kind: 'result',
       text: text || (isError ? 'Claude 执行失败' : 'Claude 执行完成'),
+      fullText: text,
       sessionId,
       usage,
     };

@@ -1,3 +1,5 @@
+import { createHttpError } from '../infra/http.mjs';
+
 /**
  * 统一 Agent Provider 契约层
  *
@@ -68,7 +70,16 @@ export class BaseAgentProvider {
   }
 
   validateOptions(options = {}) {
-    return options && typeof options === 'object' ? { ...options } : {};
+    const normalized = options && typeof options === 'object' ? { ...options } : {};
+    const hasEffort = typeof normalized.effort === 'string' && normalized.effort.trim() !== '';
+    if (hasEffort && !this.capabilities.supportsEffort) {
+      throw createHttpError(400, `Provider(${this.id}) 不支持 effort 配置`);
+    }
+    const hasMode = typeof normalized.mode === 'string' && normalized.mode.trim() !== '';
+    if (hasMode && !this.capabilities.supportsPermissions) {
+      throw createHttpError(400, `Provider(${this.id}) 不支持权限模式配置`);
+    }
+    return normalized;
   }
 
   /**

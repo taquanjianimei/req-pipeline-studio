@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
 import { CONFIG_FILE, DEFAULT_WORKSPACES, ROOT_DIR } from './constants.mjs';
-import { isDirectorySync, isSamePath } from '../infra/fs-safe.mjs';
+import { isDirectorySync, isSamePath, writeJsonAtomic } from '../infra/fs-safe.mjs';
 
 export async function loadConfig() {
   try {
@@ -24,7 +24,8 @@ export async function loadConfig() {
 }
 
 export async function saveConfig(cfg) {
-  await fs.writeFile(CONFIG_FILE, JSON.stringify(cfg, null, 2), 'utf8');
+  // 原子写：并发写或崩溃时不会留下半截 JSON 把配置读挂。
+  await writeJsonAtomic(CONFIG_FILE, cfg);
 }
 
 export function isRegisteredWorkspace(cfg, workDir) {

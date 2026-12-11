@@ -26,7 +26,41 @@ import {
   scanRequirementsNative,
   scanSingleRequirementNative,
 } from '../workspace/requirements.mjs';
+import { parseTaskSpecMetadata } from '../orchestrator/dag.mjs';
 import { defaultRuntime } from '../orchestrator/runtime.mjs';
+import { runVerificationCommands } from '../orchestrator/verify-runner.mjs';
+import { listWorkspaceSnapshots, rollbackWorkspaceSnapshot } from '../self-heal/snapshot.mjs';
+
+// 面板外传入的命令串支持简单引号，避免 Windows 路径与参数被空格截断。
+function tokenizeCommandLine(input) {
+  const tokens = [];
+  let current = '';
+  let quote = null;
+  let started = false;
+  for (const ch of String(input)) {
+    if (quote) {
+      if (ch === quote) quote = null;
+      else current += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      started = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (started) tokens.push(current);
+      current = '';
+      started = false;
+      continue;
+    }
+    current += ch;
+    started = true;
+  }
+  if (quote) throw new Error('命令引号未闭合');
+  if (started) tokens.push(current);
+  return tokens;
+}
 
 const { getActivePipelineForWorkspace } = defaultRuntime;
 
@@ -433,6 +467,194 @@ ${allowLines}
     }
     const diff = await getGitUnifiedDiff(workDir);
     return sendJson(res, 200, { ok: true, ...diff });
+  }
+
+  if (req.method === 'GET' && pathname === '/api/reqs/self-heal-snapshots') {
+    const rawWorkDir = url.searchParams.get('workDir');
+    const reqDir = url.searchParams.get('reqDir');
+    if (!rawWorkDir || !isSafeReqDirName(reqDir)) {
+      return sendJson(res, 400, { ok: false, error: '非法的 workDir 或 reqDir' });
+    }
+    const workDir = path.resolve(rawWorkDir);
+    if (!isRegisteredWorkspace(await loadConfig(), workDir)) {
+      return sendJson(res, 403, { ok: false, error: `工作区未在面板注册: ${workDir}` });
+    }
+    const reqRoot = resolveInside(path.join(workDir, '.workflow', 'reqs'), reqDir);
+    const snapshots = await listWorkspaceSnapshots({ runsDir: path.join(reqRoot, 'runs') });
+    return sendJson(res, 200, { ok: true, snapshots });
+  }
+
+  if (req.method === 'POST' && pathname === '/api/reqs/self-heal-rollback') {
+    const body = await readJsonBody(req);
+    const rawWorkDir = typeof body.workDir === 'string' ? body.workDir.trim() : '';
+    const reqDir = body.reqDir;
+    const snapshotId = typeof body.snapshotId === 'string' ? body.snapshotId : '';
+    if (!rawWorkDir || !isSafeReqDirName(reqDir)) {
+      return sendJson(res, 400, { ok: false, error: '非法的 workDir 或 reqDir' });
+    }
+    if (!/^[A-Za-z0-9._-]{1,128}$/.test(snapshotId)) {
+      return sendJson(res, 400, { ok: false, error: '非法的 snapshotId' });
+    }
+    const workDir = path.resolve(rawWorkDir);
+    if (!isRegisteredWorkspace(await loadConfig(), workDir)) {
+      return sendJson(res, 403, { ok: false, error: `工作区未在面板注册: ${workDir}` });
+    }
+    const reqRoot = resolveInside(path.join(workDir, '.workflow', 'reqs'), reqDir);
+    try {
+      const result = await rollbackWorkspaceSnapshot({
+        workDir,
+        runsDir: path.join(reqRoot, 'runs'),
+        snapshotId,
+      });
+      return sendJson(res, 200, { ok: true, ...result });
+    } catch (err) {
+      if (err?.code === 'ENOENT') {
+        return sendJson(res, 404, { ok: false, error: '快照不存在或已被清理' });
+      }
+      return sendJson(res, 500, { ok: false, error: `回滚失败：${err?.message || err}` });
+    }
+  }
+
+  // 面板外 CLI（bin/reqp.mjs）回填产物：报告写 runs/<taskId>-report.md，交接文档写白名单文件。
+  if (req.method === 'POST' && pathname === '/api/reqs/task-attach') {
+    const body = await readJsonBody(req);
+    const { workDir: rawWorkDir, reqDir, taskId } = body;
+    const target = typeof body.target === 'string' && body.target.trim() ? body.target.trim() : 'report';
+    const content = typeof body.content === 'string' ? body.content : '';
+    if (!rawWorkDir || !isSafeReqDirName(reqDir)) {
+      return sendJson(res, 400, { ok: false, error: '非法的 workDir 或 reqDir' });
+    }
+    const handoffTargets = {
+      research: '01-research.md',
+      prd: '02-prd.md',
+      plan: '03-plan.md',
+      verify: '04-verify.md',
+    };
+    if (target !== 'report' && !handoffTargets[target]) {
+      return sendJson(res, 400, { ok: false, error: '非法的 target（可选 report/research/prd/plan/verify）' });
+    }
+    if (!content.trim()) {
+      return sendJson(res, 400, { ok: false, error: 'content 不能为空' });
+    }
+    if (target === 'report' && !isSafeTaskId(taskId)) {
+      return sendJson(res, 400, { ok: false, error: '非法的 taskId（示例: T01）' });
+    }
+    const workDir = path.resolve(rawWorkDir);
+    if (!isRegisteredWorkspace(await loadConfig(), workDir)) {
+      return sendJson(res, 403, { ok: false, error: `工作区未在面板注册: ${workDir}` });
+    }
+    const reqRoot = resolveInside(path.join(workDir, '.workflow', 'reqs'), reqDir);
+    const reqStat = await fs.stat(reqRoot).catch(() => null);
+    if (!reqStat || !reqStat.isDirectory()) {
+      return sendJson(res, 404, { ok: false, error: '需求目录不存在' });
+    }
+    let relPath;
+    try {
+      relPath = target === 'report' ? path.join('runs', `${taskId}-report.md`) : handoffTargets[target];
+      const full = resolveInside(reqRoot, relPath);
+      await writeFileAtomic(full, content.endsWith('\n') ? content : `${content}\n`);
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: `写入失败：${err?.message || err}` });
+    }
+    let sessionsUpdated = false;
+    if (target === 'report' && body.markPassed !== false) {
+      const sessionsPath = resolveInside(reqRoot, path.join('runs', 'sessions.json'));
+      let sessions = {};
+      try {
+        const parsed = JSON.parse(await fs.readFile(sessionsPath, 'utf8'));
+        sessions = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+      } catch {
+        sessions = {};
+      }
+      const existing = sessions[taskId] && typeof sessions[taskId] === 'object' ? sessions[taskId] : {};
+      sessions[taskId] = {
+        ...existing,
+        ok: true,
+        report_source: 'attached',
+        report_file: relPath.replace(/\\/g, '/'),
+        updated_at: new Date().toISOString(),
+      };
+      await writeFileAtomic(sessionsPath, JSON.stringify(sessions, null, 2));
+      sessionsUpdated = true;
+    }
+    return sendJson(res, 200, {
+      ok: true,
+      relPath: relPath.replace(/\\/g, '/'),
+      sessionsUpdated,
+    });
+  }
+
+  if (req.method === 'POST' && pathname === '/api/reqs/verify-run') {
+    const body = await readJsonBody(req);
+    const { workDir: rawWorkDir, reqDir, taskId } = body;
+    if (!rawWorkDir || !isSafeReqDirName(reqDir)) {
+      return sendJson(res, 400, { ok: false, error: '非法的 workDir 或 reqDir' });
+    }
+    if (taskId !== undefined && taskId !== null && taskId !== '' && !isSafeTaskId(taskId)) {
+      return sendJson(res, 400, { ok: false, error: '非法的 taskId（示例: T01）' });
+    }
+    const extraCommands = Array.isArray(body.extraCommands)
+      ? body.extraCommands.filter((item) => (
+        (typeof item === 'string' && item.trim())
+        || (item && typeof item === 'object' && Array.isArray(item.argv))
+      )).slice(0, 10)
+      : [];
+    if (body.extraCommands !== undefined && !Array.isArray(body.extraCommands)) {
+      return sendJson(res, 400, { ok: false, error: 'extraCommands 必须是字符串数组' });
+    }
+    let normalizedExtraCommands;
+    try {
+      normalizedExtraCommands = extraCommands.map((item) => {
+        if (typeof item === 'string') {
+          const argv = tokenizeCommandLine(item);
+          if (argv.length === 0) throw new Error('命令为空');
+          return { argv };
+        }
+        if (item && typeof item === 'object' && Array.isArray(item.argv)) {
+          return item;
+        }
+        throw new Error('命令既不是字符串也不是 argv 数组');
+      });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: `非法的 extraCommands：${err?.message || err}` });
+    }
+    const workDir = path.resolve(rawWorkDir);
+    if (!isRegisteredWorkspace(await loadConfig(), workDir)) {
+      return sendJson(res, 403, { ok: false, error: `工作区未在面板注册: ${workDir}` });
+    }
+    const reqRoot = resolveInside(path.join(workDir, '.workflow', 'reqs'), reqDir);
+    const reqStat = await fs.stat(reqRoot).catch(() => null);
+    if (!reqStat || !reqStat.isDirectory()) {
+      return sendJson(res, 404, { ok: false, error: '需求目录不存在' });
+    }
+    const tasksDir = path.join(reqRoot, 'tasks');
+    const taskSpecs = [];
+    const entries = await fs.readdir(tasksDir, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
+      const id = entry.name.slice(0, -3);
+      if (!isSafeTaskId(id) || (taskId && id !== taskId)) continue;
+      const text = await fs.readFile(path.join(tasksDir, entry.name), 'utf8').catch(() => '');
+      if (text) taskSpecs.push(parseTaskSpecMetadata(id, text, null));
+    }
+    if (taskId && taskSpecs.length === 0) {
+      return sendJson(res, 404, { ok: false, error: `任务书不存在: tasks/${taskId}.md` });
+    }
+    try {
+      const evidence = await runVerificationCommands({
+        workDir,
+        reqRoot,
+        taskSpecs,
+        extraCommands: normalizedExtraCommands,
+      });
+      return sendJson(res, 200, {
+        ok: evidence.commandsStatus !== 'FAILED',
+        ...evidence,
+        evidencePath: 'runs/verify-evidence.json',
+      });
+    } catch (err) {
+      return sendJson(res, 500, { ok: false, error: `验收命令执行失败：${err?.message || err}` });
+    }
   }
 
   return false;

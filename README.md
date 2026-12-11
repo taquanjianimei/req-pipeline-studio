@@ -52,6 +52,32 @@
    * 支持切换 `compc`/`wb` 通道、首次执行、弹窗填反馈走 `-FeedbackFile` + `-SessionId` 返工续接、清空会话重跑、实时 SSE 事件流查看与强制中止。
 6. **Git 审查与运行日志**：一键查看 `git status --short`、`git diff --ignore-cr-at-eol --stat` 以及历史 `runs/*.jsonl` 日志。
 
+## 面板外 CLI（`bin/reqp.mjs`）
+
+给 Gemini 桌面端等不具备浏览器操作能力的客户端回填产物、触发流水线与验收。零依赖，需本机面板已启动（默认 `127.0.0.1:3842`）；每次调用成功输出**单行 JSON**，失败输出 `error: <code>: <message>` 并以退出码 1 结束，参数错误退出码 2。
+
+```powershell
+# 需求
+node bin/reqp.mjs req list --work-dir D:\repo
+node bin/reqp.mjs req detail --work-dir D:\repo --req REQ-001
+node bin/reqp.mjs req new --work-dir D:\repo --name REQ-002 --title "新需求"
+
+# 流水线
+node bin/reqp.mjs pipeline start --work-dir D:\repo --req REQ-001 --mode full
+node bin/reqp.mjs pipeline status --work-dir D:\repo --req REQ-001 --run <id>
+node bin/reqp.mjs pipeline stop --work-dir D:\repo --req REQ-001 --run <id> --yes
+
+# 回填任务报告 / 交接文档（Gemini 桌面端产出可直接写回）
+node bin/reqp.mjs task attach --work-dir D:\repo --req REQ-001 --task T01 --file .\T01-report.md
+node bin/reqp.mjs task attach --work-dir D:\repo --req REQ-001 --target prd --stdin
+
+# 手动验收与事件
+node bin/reqp.mjs verify run --work-dir D:\repo --req REQ-001 --task T01
+node bin/reqp.mjs events tail --work-dir D:\repo --req REQ-001 --run <id> --since 0
+```
+
+`--req-dir`/`--run-id`/`--content` 是等价长别名，位置参数写法也兼容。`task attach --target report` 会同时把 `runs/sessions.json` 中该任务标记为 `ok:true`、`report_source:"attached"`（加 `--no-mark-passed` 可关闭）。连接非默认端口用 `--port 3843` 或 `--base http://127.0.0.1:3843`。
+
 ## 安全边界
 
 * 仅绑定本机 `127.0.0.1`，不对外网/局域网暴露。

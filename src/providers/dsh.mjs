@@ -482,6 +482,14 @@ function extractJsonlSessionId(line) {
 }
 
 
+const STREAM_BUFFER_LIMIT = 256 * 1024;
+
+// 长时间任务的输出只保留尾部，避免整段 stdout/stderr 常驻内存。
+function appendTail(current, chunk, limit = STREAM_BUFFER_LIMIT) {
+  const next = current + chunk;
+  return next.length > limit ? next.slice(next.length - limit) : next;
+}
+
 function runDshProcess(job, { args, phase, idleMs, hardMs, runsDir, emit, dshEffort = '' }) {
   return new Promise((resolve) => {
     job.processAttempts = (job.processAttempts || 0) + 1;
@@ -501,6 +509,7 @@ function runDshProcess(job, { args, phase, idleMs, hardMs, runsDir, emit, dshEff
     let idleTimer = null;
     let hardTimer = null;
     let tailTimer = null;
+    let failsafeTimer = null;
 
     const stopTimeoutTimers = () => {
       if (idleTimer) {
@@ -571,6 +580,30 @@ function runDshProcess(job, { args, phase, idleMs, hardMs, runsDir, emit, dshEff
       }
     };
 
+    // close/error 可能先后到达（例如 spawn 失败后 close 仍会触发），统一走幂等收尾。
+    let finished = false;
+    const finish = (code, extra = {}) => {
+      if (finished) return;
+      finished = true;
+      settled = true;
+      stopTimeoutTimers();
+      if (tailTimer) {
+        clearInterval(tailTimer);
+        tailTimer = null;
+      }
+      if (failsafeTimer) {
+        clearTimeout(failsafeTimer);
+        failsafeTimer = null;
+      }
+      drainLog();
+      const exitCode = Number.isInteger(code) ? code : 1;
+      job.exitCode = exitCode;
+      job.finishedAt = new Date().toISOString();
+      const parsed = parseLastJsonLine(stdoutBuf);
+      if (parsed?.session_id) job.sessionId = job.sessionId || parsed.session_id;
+      resolve({ exitCode, parsed, stdout: stdoutBuf, stderr: stderrBuf, timeoutKind: phaseTimeoutKind, ...extra });
+    };
+
     const onTimeout = (kind) => {
       if (settled || phaseTimeoutKind !== 'none' || job.killRequested) return;
       phaseTimeoutKind = kind;
@@ -584,6 +617,18 @@ function runDshProcess(job, { args, phase, idleMs, hardMs, runsDir, emit, dshEff
           : `任务 ${job.taskId} 超过硬超时 ${Math.round(hardMs / 1000)}s，已终止`,
       });
       if (child.pid) killProcessTree(child.pid);
+      // 杀掉进程树后 close 未必及时到达（句柄被占用时尤其明显），兜底收尾防止流水线永久挂起。
+      if (!failsafeTimer) {
+        failsafeTimer = setTimeout(() => {
+          failsafeTimer = null;
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // 已退出
+          }
+          finish(1, { stderr: `${stderrBuf}\n[timeout] 进程未在兜底窗口内退出，已强制收尾` });
+        }, 1500);
+      }
     };
 
     const child = spawn('pwsh', args, {
@@ -600,44 +645,29 @@ function runDshProcess(job, { args, phase, idleMs, hardMs, runsDir, emit, dshEff
     tailTimer = setInterval(drainLog, DSH_LOG_POLL_MS);
 
     child.stdout.on('data', (chunk) => {
-      stdoutBuf += chunk.toString('utf8');
+      stdoutBuf = appendTail(stdoutBuf, chunk.toString('utf8'));
       // run-dsh.ps1 的标准输出只在收尾吐结果，但长任务里 pwsh 侧活动同样是存活信号。
       if (chunk && chunk.length > 0) resetIdle();
     });
 
     child.stderr.on('data', (chunk) => {
       const txt = chunk.toString('utf8');
-      stderrBuf += txt;
+      stderrBuf = appendTail(stderrBuf, txt);
       resetIdle();
       for (const line of txt.split(/\r?\n/)) {
         if (line.trim()) emit({ level: 'error', kind: 'stderr', text: line.trim().slice(0, 300) });
       }
     });
 
-    child.on('exit', stopTimeoutTimers);
+    child.on('exit', () => stopTimeoutTimers());
     child.on('error', (err) => {
-      stderrBuf += `\n[spawn error] ${err.message}`;
+      stderrBuf = appendTail(stderrBuf, `\n[spawn error] ${err.message}`);
       emit({ level: 'error', kind: 'spawn_error', text: err.message });
+      // spawn 失败不会有可用的子进程，立即收尾而不是等 close/计时器。
+      finish(1, { stderr: stderrBuf });
     });
 
-    let finished = false;
-    child.on('close', (code) => {
-      if (finished) return;
-      finished = true;
-      settled = true;
-      stopTimeoutTimers();
-      if (tailTimer) {
-        clearInterval(tailTimer);
-        tailTimer = null;
-      }
-      drainLog();
-      const exitCode = Number.isInteger(code) ? code : 1;
-      job.exitCode = exitCode;
-      job.finishedAt = new Date().toISOString();
-      const parsed = parseLastJsonLine(stdoutBuf);
-      if (parsed?.session_id) job.sessionId = job.sessionId || parsed.session_id;
-      resolve({ exitCode, parsed, stdout: stdoutBuf, stderr: stderrBuf, timeoutKind: phaseTimeoutKind });
-    });
+    child.on('close', (code) => finish(code));
   });
 }
 

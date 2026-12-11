@@ -7,6 +7,15 @@ import { isDirectorySync } from '../infra/fs-safe.mjs';
 import { createHttpError } from '../infra/http.mjs';
 
 /**
+ * stdout/stderr 尾部截断：内存里只保留最近 limit 个字符，
+ * 避免长任务把完整输出一直堆着（dsh 适配器复用同一实现）。
+ */
+export function appendTail(current, chunk, limit = 256 * 1024) {
+  const next = current + chunk;
+  return next.length > limit ? next.slice(next.length - limit) : next;
+}
+
+/**
  * 通用 CLI Provider 适配器模板
  *
  * 只需提供可执行文件名、参数拼装函数和可选的行解析函数，即可在零依赖前提下
@@ -142,7 +151,11 @@ export class GenericCliProvider extends BaseAgentProvider {
         const parsed = this.parseLine(trimmed);
         if (parsed) {
           if (parsed.sessionId) sessionId = parsed.sessionId;
-          if (parsed.text) finalText += `${parsed.text}\n`;
+          // 只用正文字段累计 finalText：init/tool_use 这类过程事件不能混进最终回答。
+          if (parsed.fullText || parsed.kind === 'assistant' || parsed.kind === 'result') {
+            const body = parsed.fullText ?? parsed.text ?? '';
+            if (body) finalText += `${body}\n`;
+          }
           emit(parsed);
           return;
         }
@@ -153,7 +166,7 @@ export class GenericCliProvider extends BaseAgentProvider {
 
     child.stdout.on('data', (chunk) => {
       const txt = chunk.toString('utf8');
-      stdoutBuf += txt;
+      stdoutBuf = appendTail(stdoutBuf, txt);
       lineBuf += txt;
       const parts = lineBuf.split(/\r?\n/);
       lineBuf = parts.pop() || '';
@@ -162,7 +175,7 @@ export class GenericCliProvider extends BaseAgentProvider {
 
     child.stderr.on('data', (chunk) => {
       const txt = chunk.toString('utf8');
-      stderr += txt;
+      stderr = appendTail(stderr, txt);
       for (const line of txt.split(/\r?\n/)) {
         if (line.trim()) emit({ level: 'warn', kind: 'stderr', text: line.trim().slice(0, 300) });
       }

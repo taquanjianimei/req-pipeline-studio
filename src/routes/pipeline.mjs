@@ -16,6 +16,7 @@ import { assertLocalWriteRequest, readJsonBody, sendJson } from '../infra/http.m
 import { isSafeReqDirName, resolveInside } from '../infra/fs-safe.mjs';
 import { killProcessTree } from '../infra/process.mjs';
 import { validateAgyOptions } from '../providers/agy.mjs';
+import { defaultProviderRegistry } from '../providers/registry.mjs';
 import {
   normalizeDshTimeouts,
   parseDshBoolean,
@@ -23,10 +24,13 @@ import {
   resolveDshMaxResumeRetries,
 } from '../providers/dsh.mjs';
 import { checkPrdGateNative } from '../workspace/requirements.mjs';
+import { loadTaskDagPlan } from '../orchestrator/dag.mjs';
 import { defaultRuntime } from '../orchestrator/runtime.mjs';
 import {
   buildPipelineSnapshot,
   finalizePipeline,
+  pruneRunsJsonl,
+  readPipelineEventsSince,
   readPipelineState,
 } from '../orchestrator/state.mjs';
 import {
@@ -34,6 +38,7 @@ import {
   removeResumeCheckpointForRun,
   runPipeline,
 } from '../orchestrator/pipeline.mjs';
+import { claimPendingResume, readPendingResume } from '../self-heal/checkpoint.mjs';
 
 const { activeJobs, activePipelines, getActivePipelineForWorkspace } = defaultRuntime;
 
@@ -118,15 +123,57 @@ export async function handlePipelineRoutes(req, res, url, { getPort = () => PORT
         issues: ['未找到 tasks/T01.md 等任务书'],
       });
     }
+    // 已有任务书的模式先做契约预校验：非法 frontmatter 或依赖环路在启动前就返回 400，
+    // 不让后台 run 起来后才失败。
+    if (['tasks_only', 'verify_only', 'resume'].includes(mode)) {
+      const existingTaskIds = await listPipelineTaskIds(reqRoot);
+      if (existingTaskIds.length > 0) {
+        try {
+          await loadTaskDagPlan(reqRoot, existingTaskIds);
+        } catch (err) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: `任务书契约校验失败：${err?.message || err}`,
+            issues: [err?.message || String(err)],
+          });
+        }
+      }
+    }
     const health = await getEnvironmentHealth();
-    if (['full', 'tasks_only', 'resume'].includes(mode) && !health.dshPath) {
+    // PREFLIGHT 只探活本次 mode 实际会用到的 provider，避免 tasks_only 因未配置 agy 而被拦。
+    const modesToStages = {
+      full: ['planning', 'coding', 'verify'],
+      tasks_only: ['coding'],
+      verify_only: ['verify'],
+      plan_only: ['planning'],
+      resume: ['coding', 'verify'],
+    };
+    const stageNames = modesToStages[mode] || [];
+    const providerIds = new Set(
+      stageNames.map((stage) => defaultProviderRegistry.resolveForStage(stage, reqConfig).providerId)
+    );
+    if (providerIds.has('dsh') && !health.dshPath) {
       return sendJson(res, 400, { ok: false, error: 'PREFLIGHT 失败：未找到 dsh 可执行文件' });
     }
-    if (!health.agy?.available) {
+    if (providerIds.has('agy') && !health.agy?.available) {
       return sendJson(res, 400, {
         ok: false,
         error: `PREFLIGHT 失败：agy 不可用${health.agy?.error ? `（${health.agy.error}）` : ''}`,
       });
+    }
+    for (const providerId of providerIds) {
+      if (providerId === 'dsh' || providerId === 'agy') continue;
+      const provider = defaultProviderRegistry.get(providerId);
+      const providerHealth = await provider.health().catch((err) => ({
+        available: false,
+        error: err?.message || String(err),
+      }));
+      if (!providerHealth?.available) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: `PREFLIGHT 失败：provider ${providerId} 不可用${providerHealth?.error ? `（${providerHealth.error}）` : ''}`,
+        });
+      }
     }
     if (getActivePipelineForWorkspace(workDir)) {
       return sendJson(res, 409, { ok: false, error: '该工作区已有流水线在运行，请等待结束或先终止' });
@@ -138,6 +185,7 @@ export async function handlePipelineRoutes(req, res, url, { getPort = () => PORT
     }
 
     const runId = crypto.randomUUID();
+    await pruneRunsJsonl(path.join(reqRoot, 'runs')).catch(() => {});
     const run = createPipelineRun({
       workDir,
       reqDir,
@@ -212,12 +260,14 @@ export async function handlePipelineRoutes(req, res, url, { getPort = () => PORT
         return sendJson(res, 404, { ok: false, error: 'Pipeline run not found' });
       }
     }
+    const resumeContext = getResumeContext() || {};
+    const pendingResume = await readPendingResume(getPort(), resumeContext.resumeDir || '');
     if (active) {
       const snapshot = buildPipelineSnapshot(active);
       if (!persisted || persisted.runId !== active.runId) persisted = snapshot;
-      return sendJson(res, 200, { ok: true, activeRun: snapshot, persistedState: persisted });
+      return sendJson(res, 200, { ok: true, activeRun: snapshot, persistedState: persisted, pendingResume });
     }
-    return sendJson(res, 200, { ok: true, activeRun: null, persistedState: persisted });
+    return sendJson(res, 200, { ok: true, activeRun: null, persistedState: persisted, pendingResume });
   }
 
   if (req.method === 'GET' && pathname === '/api/pipeline/stream') {
@@ -251,18 +301,25 @@ export async function handlePipelineRoutes(req, res, url, { getPort = () => PORT
       return sendJson(res, 403, { ok: false, error: 'runId 不属于指定工作区或需求' });
     }
 
+    const sinceRaw = url.searchParams.get('since') ?? req.headers['last-event-id'] ?? '0';
+    const sinceSeq = Number.parseInt(String(sinceRaw), 10);
+    if (!Number.isInteger(sinceSeq) || sinceSeq < 0) {
+      return sendJson(res, 400, { ok: false, error: '非法的 since 游标' });
+    }
+    const reqRoot = resolveInside(path.join(workDir, '.workflow', 'reqs'), reqDir);
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-cache',
       Connection: 'keep-alive',
     });
     res.flushHeaders?.();
+    const backlog = await readPipelineEventsSince(reqRoot, runId, sinceSeq);
+    for (const event of backlog) {
+      res.write(`id: ${event.seq}\ndata: ${JSON.stringify(event)}\n\n`);
+    }
     if (!run) {
       res.end();
       return;
-    }
-    for (const event of run.events) {
-      res.write(`data: ${JSON.stringify(event)}\n\n`);
     }
     if (run.status !== 'running' || run.finalized) {
       res.end();
@@ -345,6 +402,27 @@ export async function handlePipelineRoutes(req, res, url, { getPort = () => PORT
     return sendJson(res, 409, { ok: false, error: `流水线当前状态为 ${persisted.status}，无法终止` });
   }
 
+  if (req.method === 'POST' && pathname === '/api/pipeline/claim-resume') {
+    const body = await readJsonBody(req);
+    const rawWorkDir = typeof body.workDir === 'string' ? body.workDir.trim() : '';
+    if (!rawWorkDir) return sendJson(res, 400, { ok: false, error: 'workDir 不能为空' });
+    const workDir = path.resolve(rawWorkDir);
+    if (!isRegisteredWorkspace(await loadConfig(), workDir)) {
+      return sendJson(res, 403, { ok: false, error: `工作区未在面板注册: ${workDir}` });
+    }
+    const resumeContext = getResumeContext() || {};
+    const pending = await readPendingResume(getPort(), resumeContext.resumeDir || '');
+    if (!pending) return sendJson(res, 409, { ok: false, error: '没有待确认的自愈续跑检查点' });
+    if (pending.workDir && !isSamePath(pending.workDir, workDir)) {
+      return sendJson(res, 403, { ok: false, error: '待确认的检查点不属于该工作区' });
+    }
+    const result = await claimPendingResume({
+      port: getPort(),
+      resumeDir: resumeContext.resumeDir,
+      restartService: resumeContext.restartService,
+    });
+    return sendJson(res, result.claimed ? 200 : 409, result);
+  }
 
   return false;
 }

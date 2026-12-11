@@ -1,4 +1,5 @@
 import fsSync from 'node:fs';
+import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import {
   DEFAULT_SHORTCUT_NAME,
@@ -7,6 +8,7 @@ import {
   HEALTH_CACHE_SUCCESS_TTL_MS,
   HOST,
   PORT,
+  ROOT_DIR,
   SCRIPTS,
   SERVER_STARTED_AT,
   SHORTCUT_SCRIPT_PATH,
@@ -238,7 +240,7 @@ export async function handleSystemRoutes(req, res, url, { onShutdown = null, get
     if (desktopDir) args.push(`-DesktopDir:${desktopDir}`);
     if (/\[string\]\s*\$Action\b/.test(scriptText)) args.push(`-Action:${action}`);
 
-    const result = await runProcess(interpreter, args, { cwd: __dirname, timeoutMs: 30000 });
+    const result = await runProcess(interpreter, args, { cwd: ROOT_DIR, timeoutMs: 30000 });
     if (result.timedOut) {
       return sendJson(res, 500, { ok: false, error: '创建快捷方式超时' });
     }
