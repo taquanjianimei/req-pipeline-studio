@@ -3,30 +3,30 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>三端 AI 流水线控制台 · Req Pipeline Studio</title>
+  <title>Req Pipeline Studio</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
       <div class="brand-dot"></div>
-      <div>
-        <div class="brand-title">三端 AI 流水线控制台</div>
-        <div class="brand-sub">Gemini 桌面端 → Antigravity → DeepSeek Harness</div>
-      </div>
+      <div class="brand-title">Req Pipeline Studio</div>
     </div>
 
     <div class="workspace-bar">
-      <label class="muted-label" for="workspaceSelect">项目工作区</label>
+      <label class="muted-label" for="workspaceSelect">工作区</label>
       <select id="workspaceSelect" class="select workspace-select"></select>
-      <button id="btnAddWorkspace" class="btn btn-ghost" title="添加本地代码仓库路径">+ 添加仓库</button>
-      <button id="btnRefreshAll" class="btn btn-ghost" title="刷新仓库与需求状态">↻ 刷新</button>
-      <button id="btnInstallShortcut" class="btn btn-ghost" title="在当前用户桌面创建一键启动控制台的快捷方式（.lnk）">📌 桌面快捷方式</button>
-      <button id="btnOpenProviders" class="btn btn-ghost" title="查看内置代理并管理自定义 CLI 适配器">🔌 适配器</button>
+      <button id="btnAddWorkspace" class="btn btn-ghost" title="添加本地代码仓库">添加仓库</button>
+      <button id="btnRefreshAll" class="btn btn-ghost" title="刷新仓库与需求状态">刷新</button>
     </div>
 
-    <div class="health-bar" id="healthBar">
-      <span class="pill pill-muted">环境检测中...</span>
+    <div class="topbar-right">
+      <div class="health-bar" id="healthBar">
+        <span class="pill pill-muted">检测中...</span>
+      </div>
+      <span class="topbar-divider" aria-hidden="true"></span>
+      <button id="btnOpenProviders" class="btn btn-ghost" title="管理内置代理、dsh 通道与自定义 CLI 适配器">适配器</button>
+      <button id="btnInstallShortcut" class="btn btn-ghost" title="在桌面创建启动快捷方式">桌面快捷方式</button>
     </div>
   </header>
 
@@ -35,46 +35,41 @@
     <aside class="sidebar">
       <div class="sidebar-header">
         <div>
-          <div class="sidebar-title">需求看板</div>
+          <div class="sidebar-title">需求列表</div>
           <div class="sidebar-sub" id="gitBranchLabel">分支：-</div>
         </div>
-        <button id="btnNewReq" class="btn btn-primary btn-sm">+ 新建需求</button>
+        <button id="btnNewReq" class="btn btn-primary btn-sm">新建需求</button>
       </div>
       <div id="reqList" class="req-list">
         <div class="req-skeleton"></div>
         <div class="req-skeleton"></div>
-        <div class="req-loading-hint"><span class="spinner"></span>正在加载需求看板...</div>
+        <div class="req-loading-hint"><span class="spinner"></span>加载中...</div>
       </div>
       <div class="sidebar-footer" id="sharedPathHint">
-        共享目录：<code>.workflow/reqs/</code>
+        <code>.workflow/reqs/</code>
       </div>
     </aside>
 
     <!-- Main Workbench -->
     <main class="main" id="mainArea">
       <div class="empty-stage" id="emptyStage">
-        <h2>选择左侧需求，或点击「+ 新建需求」开始</h2>
-        <p>所有文档均保存在当前所选代码仓库的 <code>.workflow/reqs/&lt;REQ_DIR&gt;/</code> 下，三端共享。</p>
+        <h2>选择或新建需求</h2>
         <div class="flow-overview">
           <div class="flow-card">
             <div class="flow-num">1</div>
-            <div class="flow-name">Gemini 桌面端</div>
-            <div class="flow-desc">点击一键复制 <code>00-context.md</code> 喂给 Gemini，生成 <code>01-research.md</code> 与 <code>02-prd.md</code>。</div>
+            <div class="flow-name">调研与 PRD</div>
           </div>
           <div class="flow-card">
             <div class="flow-num">2</div>
-            <div class="flow-name">门禁 READY</div>
-            <div class="flow-desc">在面板审阅 PRD 并一键切换 <code>READY</code>，自动校验必填章节与 <code>AC-xx</code> 验收项。</div>
+            <div class="flow-name">PRD 就绪</div>
           </div>
           <div class="flow-card">
             <div class="flow-num">3</div>
-            <div class="flow-name">Antigravity 编排</div>
-            <div class="flow-desc">一键复制口令触发规划拆解、派发 <code>dsh</code> 与独立验收，或直接在面板手工触发子任务。</div>
+            <div class="flow-name">任务执行</div>
           </div>
           <div class="flow-card">
             <div class="flow-num">4</div>
-            <div class="flow-name">DeepSeek Harness</div>
-            <div class="flow-desc">后台自动走 <code>compc</code> / <code>wb</code> 写代码，实时流式看日志，自动审计越界文件与 token。</div>
+            <div class="flow-name">独立验收</div>
           </div>
         </div>
       </div>
@@ -92,29 +87,29 @@
           </div>
           <div class="wb-actions">
             <div class="pipeline-actions">
-              <select id="pipelineMode" class="select select-sm" title="全自动流水线模式">
-                <option value="full">全流程自动（规划 + 编码 + 验收）</option>
-                <option value="plan_only">仅规划拆解</option>
-                <option value="tasks_only">仅执行子任务</option>
-                <option value="verify_only">仅独立验收</option>
+              <select id="pipelineMode" class="select select-sm" title="流水线运行模式">
+                <option value="full">全流程</option>
+                <option value="plan_only">仅规划</option>
+                <option value="tasks_only">仅编码</option>
+                <option value="verify_only">仅验收</option>
                 <option value="resume">断点续跑</option>
               </select>
-              <button id="btnStartPipeline" class="btn btn-primary" disabled title="正在检测运行环境">🚀 一键全自动运行</button>
-              <button id="btnStopPipeline" class="btn btn-danger hidden">⏹ 停止流水线</button>
+              <button id="btnStartPipeline" class="btn btn-primary" disabled title="正在检测运行环境">运行流水线</button>
+              <button id="btnStopPipeline" class="btn btn-danger hidden">停止</button>
             </div>
-            <button id="btnCopyAgyPrompt" class="btn btn-ghost btn-sm">📋 复制触发口令</button>
-            <button id="btnCopyContext" class="btn btn-secondary">📋 复制给 Gemini (00-context)</button>
-            <button id="btnTogglePrd" class="btn btn-secondary">🚦 切换 PRD 状态</button>
-            <button id="btnToggleOverview" class="btn btn-ghost btn-sm" type="button" aria-expanded="true" title="收起/展开顶部步骤与流水线概览">▾ 收起概览</button>
+            <button id="btnTogglePrd" class="btn btn-secondary">切换 PRD 状态</button>
+            <button id="btnCopyContext" class="btn btn-secondary" title="复制 00-context.md">复制上下文</button>
+            <button id="btnCopyAgyPrompt" class="btn btn-ghost btn-sm" title="复制编排触发指令">复制指令</button>
+            <button id="btnToggleOverview" class="btn btn-ghost btn-sm" type="button" aria-expanded="true" title="收起或展开概览">收起概览</button>
           </div>
         </div>
 
         <!-- 4-Step Stepper -->
         <div class="stepper" id="reqStepper">
-          <div class="step" data-step="1"><span class="step-idx">1</span><span>调研与 PRD (Gemini)</span></div>
-          <div class="step" data-step="2"><span class="step-idx">2</span><span>门禁 READY</span></div>
-          <div class="step" data-step="3"><span class="step-idx">3</span><span>拆解与 dsh 执行</span></div>
-          <div class="step" data-step="4"><span class="step-idx">4</span><span>独立验收放行</span></div>
+          <div class="step" data-step="1"><span class="step-idx">1</span><span>调研与 PRD</span></div>
+          <div class="step" data-step="2"><span class="step-idx">2</span><span>PRD 就绪</span></div>
+          <div class="step" data-step="3"><span class="step-idx">3</span><span>任务执行</span></div>
+          <div class="step" data-step="4"><span class="step-idx">4</span><span>独立验收</span></div>
         </div>
 
         <!-- Gate Issues Banner -->
@@ -124,21 +119,21 @@
         <div id="pipelinePanel" class="pipeline-panel hidden">
           <div class="pipeline-panel-top">
             <div class="pipeline-panel-title">
-              <span class="pipeline-title">⚙ 全自动流水线</span>
+              <span class="pipeline-title">流水线状态</span>
               <span id="pipelineStatusBadge" class="badge badge-draft">未运行</span>
               <span id="pipelineModeLabel" class="pipeline-mode-label"></span>
             </div>
             <div class="pipeline-meta">
               <span>子任务 <b id="pipelineTaskProgress">-</b></span>
               <span>返工 <b id="pipelineRework">-</b></span>
-              <span>已耗时 <b id="pipelineElapsed">00:00</b></span>
-              <span id="pipelineIdleTag" class="pipeline-idle">空闲计时 <b>-</b></span>
+              <span>耗时 <b id="pipelineElapsed">00:00</b></span>
+              <span id="pipelineIdleTag" class="pipeline-idle">空闲 <b>-</b></span>
             </div>
           </div>
           <div id="pipelineRestartNotice" class="pipeline-restart-notice hidden">服务正在重启，等待恢复续跑…</div>
           <div id="pendingResumeBar" class="pipeline-restart-notice hidden">
             <span id="pendingResumeText">检测到待确认的自愈续跑检查点。</span>
-            <button id="btnClaimResume" type="button" class="btn btn-primary btn-sm">继续自愈续跑</button>
+            <button id="btnClaimResume" type="button" class="btn btn-primary btn-sm">继续续跑</button>
           </div>
           <div id="selfHealSnapshotWrap" class="pipeline-snapshots hidden">
             <div class="pipeline-snapshots-head">
@@ -170,7 +165,7 @@
             </div>
             <div class="pipeline-phase" data-phase="TERMINAL">
               <span class="phase-idx">5</span>
-              <span class="phase-name">放行</span>
+              <span class="phase-name">完成</span>
               <span class="phase-hint" id="pipelineTerminalHint">-</span>
             </div>
           </div>
@@ -179,9 +174,9 @@
 
         <!-- Tabs -->
         <div class="tabs">
-          <button class="tab active" data-tab="docs">📄 交接文档中心</button>
-          <button class="tab" data-tab="tasks">🤖 子任务与 dsh 派发</button>
-          <button class="tab" data-tab="git">🔍 Git 审查与运行日志</button>
+          <button class="tab active" data-tab="docs">文档</button>
+          <button class="tab" data-tab="tasks">任务与执行</button>
+          <button class="tab" data-tab="git">Git 与日志</button>
         </div>
 
         <!-- Tab 1: Docs -->
@@ -192,15 +187,15 @@
               <div class="editor-toolbar">
                 <div class="editor-file-title">
                   <span id="editorFileName">未选择文件</span>
-                  <span id="editorDirtyFlag" class="dirty-flag hidden">● 未保存</span>
+                  <span id="editorDirtyFlag" class="dirty-flag hidden">未保存</span>
                 </div>
                 <div class="editor-toolbar-actions">
-                  <button id="btnGenerateSummary" class="btn btn-ghost btn-sm" title="根据当前需求的任务执行与验证结果生成 05-summary.md">📝 生成完成说明</button>
-                  <button id="btnCopyEditor" class="btn btn-ghost btn-sm">复制内容</button>
-                  <button id="btnSaveDoc" class="btn btn-primary btn-sm">💾 保存 (Ctrl+S)</button>
+                  <button id="btnGenerateSummary" class="btn btn-ghost btn-sm" title="生成 05-summary.md">生成总结</button>
+                  <button id="btnCopyEditor" class="btn btn-ghost btn-sm">复制</button>
+                  <button id="btnSaveDoc" class="btn btn-primary btn-sm" title="Ctrl+S">保存</button>
                 </div>
               </div>
-              <textarea id="docTextarea" class="code-editor" spellcheck="false" placeholder="从左侧选择一个文档进行查看或编辑..."></textarea>
+              <textarea id="docTextarea" class="code-editor" spellcheck="false" placeholder="选择左侧文档"></textarea>
             </div>
           </div>
         </section>
@@ -212,116 +207,115 @@
               <div class="collapsible-title-group">
                 <button type="button" class="collapsible-toggle" data-collapse-target="runnerConfigPanel" aria-expanded="true">
                   <span class="collapse-arrow">▾</span>
-                  <span>⚙ 运行参数与模型配置</span>
+                  <span>运行配置</span>
                 </button>
                 <span id="runnerConfigSummary" class="collapsible-summary"></span>
               </div>
               <div class="collapsible-actions">
-                <button id="btnSaveReqConfig" type="button" class="btn btn-secondary btn-sm" title="将当前模型与思考等级保存为当前需求的默认配置">💾 保存默认配置</button>
-                <button id="btnNewTask" class="btn btn-secondary btn-sm">+ 新建任务书</button>
+                <button id="btnSaveReqConfig" type="button" class="btn btn-secondary btn-sm" title="保存为当前需求的默认配置">保存默认</button>
+                <button id="btnNewTask" class="btn btn-secondary btn-sm">新建任务</button>
               </div>
             </div>
             <div class="collapsible-body">
               <div class="runner-controls">
-            <div class="control-group">
-              <label for="runProvider">模型通道</label>
-              <select id="runProvider" class="select">
-                <option value="compc">compc / DeepSeek-V4.1-Flash（默认）</option>
-                <option value="wb">wb / deepseek-v4.1-flash（本地 8788）</option>
-                <option value="__custom__">自定义通道...</option>
-              </select>
-              <input id="runProviderCustom" class="input provider-custom-input hidden" placeholder="输入通道名" autocomplete="off" />
-            </div>
-            <div class="control-group">
-              <label for="runDshModel">dsh 模型</label>
-              <select id="runDshModel" class="select">
-                <option value="">跟随通道默认</option>
-                <option value="__custom__">自定义模型...</option>
-              </select>
-              <input id="runDshModelCustom" class="input provider-custom-input hidden" placeholder="输入自定义模型 ID" autocomplete="off" />
-            </div>
-            <div class="control-group">
-              <label for="runDshEffort">dsh 思考等级</label>
-              <select id="runDshEffort" class="select">
-                <option value="">默认/不指定</option>
-                <option value="off">off</option>
-                <option value="low">low</option>
-                <option value="medium">medium</option>
-                <option value="high">high</option>
-                <option value="max">max</option>
-              </select>
-            </div>
-            <div class="control-group">
-              <label>权限模式</label>
-              <select id="runPermission" class="select">
-                <option value="danger-full-access">danger-full-access（Windows 推荐）</option>
-                <option value="workspace-write">workspace-write（受限沙箱）</option>
-                <option value="read-only">read-only（只读）</option>
-              </select>
-            </div>
-            <div class="control-group">
-              <label for="runIdleTimeout">空闲超时 (秒)</label>
-              <input id="runIdleTimeout" type="number" class="input input-sm" value="300" min="60" max="1800" title="dsh 无输出超过该时长即判定为空闲超时" />
-            </div>
-            <div class="control-group">
-              <label for="runHardTimeout">硬上限超时 (秒)</label>
-              <input id="runHardTimeout" type="number" class="input input-sm" value="1200" min="120" max="5400" title="单任务绝对执行上限，到时强制中止" />
-            </div>
-            <div class="control-group">
-              <label for="runAgyTimeoutMinutes">agy 超时 (分钟)</label>
-              <input id="runAgyTimeoutMinutes" type="number" class="input input-sm" value="20" min="1" max="120" title="单个 agy 会话的打印超时（--print-timeout），默认 20 分钟" />
-            </div>
-            <div class="control-group">
-              <label for="runAgyMode">agy 权限模式</label>
-              <select id="runAgyMode" class="select">
-                <option value="dangerously-skip-permissions" selected>dangerously-skip-permissions（全自动推荐）</option>
-                <option value="accept-edits">accept-edits（仅自动编辑文件）</option>
-                <option value="auto">auto</option>
-                <option value="plan">plan（只读规划）</option>
-              </select>
-            </div>
-            <div class="control-group">
-              <label for="runAgyModel">agy 模型</label>
-              <input id="runAgyModel" class="input config-input" list="agyModelSuggestions" placeholder="留空沿用默认" autocomplete="off" />
-            </div>
-            <div class="control-group">
-              <label for="runAgyEffort">agy 思考等级</label>
-              <select id="runAgyEffort" class="select">
-                <option value="">默认/不指定</option>
-                <option value="low">low</option>
-                <option value="medium">medium</option>
-                <option value="high">high</option>
-                <option value="xhigh">xhigh</option>
-                <option value="max">max</option>
-              </select>
-            </div>
-            <div class="control-group">
-              <label for="runMaxRework">最大返工轮次</label>
-              <input id="runMaxRework" type="number" class="input input-sm" value="2" min="0" max="3" />
-            </div>
-            <div class="control-group control-checkbox">
-              <label class="checkbox-row" for="runAutoSelfHeal" title="失败后自动诊断并按连续修复上限处理；单任务连续修复上限固定为 2 次">
-                <input id="runAutoSelfHeal" type="checkbox" checked />
-                <span>失败自动自愈</span>
-              </label>
-              <span class="control-hint">单任务连续修复上限 2 次</span>
-            </div>
-            <div class="control-group">
-              <label for="runMaxParallelTasks">最大并行任务</label>
-              <input id="runMaxParallelTasks" type="number" class="input input-sm" value="1" min="1" max="4" title="无文件冲突且依赖就绪的子任务最大并发数（1=串行，2-4=DAG并行）" />
-            </div>
-            <div class="control-group">
-              <label for="runStagePlanningProvider">规划代理</label>
-              <select id="runStagePlanningProvider" class="select">
-                <option value="">默认 (agy)</option>
-              </select>
-            </div>
-            <div class="control-group">
-              <label for="runStageVerifyProvider">验收代理</label>
-              <select id="runStageVerifyProvider" class="select">
-                <option value="">默认 (agy)</option>
-              </select>
-            </div>
+                <div class="control-group">
+                  <label for="runProvider">dsh 通道</label>
+                  <select id="runProvider" class="select">
+                    <option value="compc">compc</option>
+                    <option value="wb">wb</option>
+                    <option value="__custom__">自定义...</option>
+                  </select>
+                  <input id="runProviderCustom" class="input provider-custom-input hidden" placeholder="通道名称" autocomplete="off" />
+                </div>
+                <div class="control-group">
+                  <label for="runDshModel">dsh 模型</label>
+                  <select id="runDshModel" class="select">
+                    <option value="">通道默认</option>
+                    <option value="__custom__">自定义...</option>
+                  </select>
+                  <input id="runDshModelCustom" class="input provider-custom-input hidden" placeholder="模型 ID" autocomplete="off" />
+                </div>
+                <div class="control-group">
+                  <label for="runDshEffort">dsh 思考等级</label>
+                  <select id="runDshEffort" class="select">
+                    <option value="">默认</option>
+                    <option value="off">off</option>
+                    <option value="low">low</option>
+                    <option value="medium">medium</option>
+                    <option value="high">high</option>
+                    <option value="max">max</option>
+                  </select>
+                </div>
+                <div class="control-group">
+                  <label for="runPermission">dsh 权限模式</label>
+                  <select id="runPermission" class="select">
+                    <option value="danger-full-access">danger-full-access</option>
+                    <option value="workspace-write">workspace-write</option>
+                    <option value="read-only">read-only</option>
+                  </select>
+                </div>
+                <div class="control-group">
+                  <label for="runStagePlanningProvider">规划代理</label>
+                  <select id="runStagePlanningProvider" class="select">
+                    <option value="">默认 (agy)</option>
+                  </select>
+                </div>
+                <div class="control-group">
+                  <label for="runStageVerifyProvider">验收代理</label>
+                  <select id="runStageVerifyProvider" class="select">
+                    <option value="">默认 (agy)</option>
+                  </select>
+                </div>
+                <div class="control-group">
+                  <label for="runAgyModel">agy 模型</label>
+                  <input id="runAgyModel" class="input config-input" list="agyModelSuggestions" placeholder="默认" autocomplete="off" />
+                </div>
+                <div class="control-group">
+                  <label for="runAgyEffort">agy 思考等级</label>
+                  <select id="runAgyEffort" class="select">
+                    <option value="">默认</option>
+                    <option value="low">low</option>
+                    <option value="medium">medium</option>
+                    <option value="high">high</option>
+                    <option value="xhigh">xhigh</option>
+                    <option value="max">max</option>
+                  </select>
+                </div>
+                <div class="control-group">
+                  <label for="runAgyMode">agy 权限模式</label>
+                  <select id="runAgyMode" class="select">
+                    <option value="dangerously-skip-permissions" selected>dangerously-skip-permissions</option>
+                    <option value="accept-edits">accept-edits</option>
+                    <option value="auto">auto</option>
+                    <option value="plan">plan</option>
+                  </select>
+                </div>
+                <div class="control-group">
+                  <label for="runIdleTimeout">空闲超时 (秒)</label>
+                  <input id="runIdleTimeout" type="number" class="input" value="300" min="60" max="1800" />
+                </div>
+                <div class="control-group">
+                  <label for="runHardTimeout">硬上限超时 (秒)</label>
+                  <input id="runHardTimeout" type="number" class="input" value="1200" min="120" max="5400" />
+                </div>
+                <div class="control-group">
+                  <label for="runAgyTimeoutMinutes">agy 超时 (分钟)</label>
+                  <input id="runAgyTimeoutMinutes" type="number" class="input" value="20" min="1" max="120" />
+                </div>
+                <div class="control-group">
+                  <label for="runMaxRework">最大返工轮次</label>
+                  <input id="runMaxRework" type="number" class="input" value="2" min="0" max="3" />
+                </div>
+                <div class="control-group">
+                  <label for="runMaxParallelTasks">最大并行数</label>
+                  <input id="runMaxParallelTasks" type="number" class="input" value="1" min="1" max="4" />
+                </div>
+                <div class="control-group control-checkbox">
+                  <label class="checkbox-row" for="runAutoSelfHeal" title="单任务连续自愈上限为 2 次">
+                    <input id="runAutoSelfHeal" type="checkbox" checked />
+                    <span>失败自动自愈</span>
+                  </label>
+                </div>
               </div>
             </div>
           </div>
@@ -331,7 +325,7 @@
               <div class="collapsible-title-group">
                 <button type="button" class="collapsible-toggle" data-collapse-target="taskCardsPanel" aria-expanded="true">
                   <span class="collapse-arrow">▾</span>
-                  <span>🤖 子任务列表</span>
+                  <span>子任务</span>
                 </button>
                 <span id="taskCardsSummary" class="collapsible-summary"></span>
               </div>
@@ -344,18 +338,18 @@
           <div id="consoleBox" class="console-box">
             <div class="console-header">
               <div>
-                <span class="console-title">统一实时日志流 (agy / dsh / pipeline)</span>
+                <span class="console-title">实时日志</span>
                 <span id="consoleJobMeta" class="console-meta">空闲</span>
               </div>
               <div class="console-actions">
                 <button id="btnCopyConsole" class="btn btn-ghost btn-sm" type="button">复制</button>
                 <button id="btnClearConsole" class="btn btn-ghost btn-sm" type="button">清空</button>
-                <button id="btnFullscreenConsole" class="btn btn-ghost btn-sm" type="button" aria-expanded="false">⛶ 全屏</button>
-                <button id="btnKillJob" class="btn btn-danger btn-sm hidden">⏹ 强制中止</button>
+                <button id="btnFullscreenConsole" class="btn btn-ghost btn-sm" type="button" aria-expanded="false">全屏</button>
+                <button id="btnKillJob" class="btn btn-danger btn-sm hidden">中止</button>
               </div>
             </div>
             <div id="consoleOutput" class="console-output">
-              <div class="log-line muted">点击上方子任务卡片的「▶ 首次执行」或「🔁 返工续接」即可实时查看执行事件流...</div>
+              <div class="log-line muted">等待输出</div>
             </div>
           </div>
         </section>
@@ -367,24 +361,26 @@
               <div class="collapsible-title-group">
                 <button type="button" class="collapsible-toggle" data-collapse-target="gitStatusPanel" aria-expanded="true">
                   <span class="collapse-arrow">▾</span>
-                  <span>📂 Git 工作区状态与行尾检查</span>
+                  <span>工作区状态</span>
                 </button>
               </div>
               <div class="collapsible-actions">
-                <button id="btnRefreshGit" class="btn btn-ghost btn-sm">↻ 刷新</button>
+                <button id="btnRefreshGit" class="btn btn-ghost btn-sm">刷新</button>
               </div>
             </div>
             <div class="collapsible-body">
               <div class="git-grid">
                 <div class="panel-card">
                   <div class="panel-card-header">
-                    <span>Git 工作区状态 (<code>git status --short</code>)</span>
+                    <span>Git 状态</span>
+                    <code>git status --short</code>
                   </div>
                   <pre id="gitStatusPre" class="pre-box">-</pre>
                 </div>
                 <div class="panel-card">
                   <div class="panel-card-header">
-                    <span>行尾纯净度检查 (<code>git diff --ignore-cr-at-eol --stat</code>)</span>
+                    <span>行尾检查</span>
+                    <code>git diff --ignore-cr-at-eol --stat</code>
                   </div>
                   <pre id="gitDiffPre" class="pre-box">-</pre>
                 </div>
@@ -397,12 +393,12 @@
               <div class="collapsible-title-group">
                 <button type="button" class="collapsible-toggle" data-collapse-target="diffReviewCard" aria-expanded="true">
                   <span class="collapse-arrow">▾</span>
-                  <span>🔎 行级 Diff 审查与批注回流（点击代码行添加批注）</span>
+                  <span>Diff 审查</span>
                 </button>
                 <span id="diffSummaryMeta" class="console-meta">未加载</span>
               </div>
               <div class="panel-card-actions">
-                <button id="btnRefreshUnifiedDiff" class="btn btn-ghost btn-sm" type="button">↻ 加载 Diff</button>
+                <button id="btnRefreshUnifiedDiff" class="btn btn-ghost btn-sm" type="button">加载 Diff</button>
               </div>
             </div>
             <div class="collapsible-body">
@@ -411,30 +407,30 @@
                   <span id="diffAnnotationsCount" class="badge badge-ready">0 条批注</span>
                   <div class="diff-annotations-actions">
                     <select id="diffReworkTaskSelect" class="select select-sm"></select>
-                    <button id="btnSendDiffAnnotations" class="btn btn-primary btn-sm" type="button">📨 发送批注给子任务返工</button>
-                    <button id="btnCopyDiffAnnotations" class="btn btn-ghost btn-sm" type="button">📋 复制批注</button>
+                    <button id="btnSendDiffAnnotations" class="btn btn-primary btn-sm" type="button">发送返工</button>
+                    <button id="btnCopyDiffAnnotations" class="btn btn-ghost btn-sm" type="button">复制批注</button>
                     <button id="btnClearDiffAnnotations" class="btn btn-ghost btn-sm" type="button">清空</button>
                   </div>
                 </div>
                 <div id="diffAnnotationsList" class="diff-annotations-list"></div>
               </div>
               <div id="diffViewerBody" class="diff-viewer-body">
-                <div class="empty-hint">点击「↻ 加载 Diff」查看当前工作区的完整行级改动</div>
+                <div class="empty-hint">暂无 Diff</div>
               </div>
             </div>
           </div>
 
           <div id="historyLogCard" class="panel-card">
             <div class="panel-card-header">
-              <span>历史运行日志 (<code>runs/*.jsonl</code> / <code>*.err.log</code>)</span>
+              <span>历史日志</span>
               <div class="panel-card-actions">
                 <button id="btnCopyLogFile" class="btn btn-ghost btn-sm" type="button">复制</button>
-                <button id="btnFullscreenHistoryLog" class="btn btn-ghost btn-sm" type="button" aria-expanded="false">⛶ 全屏</button>
+                <button id="btnFullscreenHistoryLog" class="btn btn-ghost btn-sm" type="button" aria-expanded="false">全屏</button>
               </div>
             </div>
             <div class="log-browser">
               <div id="logFileList" class="log-file-list"></div>
-              <pre id="logFilePreview" class="pre-box log-preview">选择左侧日志文件查看内容...</pre>
+              <pre id="logFilePreview" class="pre-box log-preview">选择左侧日志文件</pre>
             </div>
           </div>
         </section>
@@ -447,13 +443,12 @@
     <div class="modal-backdrop" data-close="modalWorkspace"></div>
     <div class="modal-dialog">
       <div class="modal-header">
-        <h3>添加项目工作区</h3>
-        <button class="icon-btn" data-close="modalWorkspace">✕</button>
+        <h3>添加工作区</h3>
+        <button class="icon-btn" data-close="modalWorkspace" aria-label="关闭">✕</button>
       </div>
       <div class="modal-body">
-        <label class="field-label">本地项目目录绝对路径</label>
-        <input id="inputWorkspacePath" class="input" placeholder="例如：D:\unworkspace\sdDatasetServer" />
-        <p class="field-hint">该目录下的 <code>.workflow/reqs/</code> 将作为该项目的三端共享工作区。</p>
+        <label class="field-label" for="inputWorkspacePath">本地仓库路径</label>
+        <input id="inputWorkspacePath" class="input" placeholder="D:\workspace\project" />
       </div>
       <div class="modal-footer">
         <button class="btn btn-ghost" data-close="modalWorkspace">取消</button>
@@ -467,36 +462,39 @@
     <div class="modal-backdrop" data-close="modalNewReq"></div>
     <div class="modal-dialog">
       <div class="modal-header">
-        <h3>新建需求（包装 req-init.ps1）</h3>
+        <h3>新建需求</h3>
         <button type="button" class="icon-btn" data-close="modalNewReq" aria-label="关闭">✕</button>
       </div>
       <form id="formNewReq" novalidate>
         <div class="modal-body">
-          <label class="field-label" for="inputReqDir">需求目录名 <span class="required-mark">*</span>（建议 REQ-序号-英文短名）</label>
-          <input id="inputReqDir" class="input" placeholder="例如：REQ-001-user-auth" required aria-required="true" aria-describedby="errReqDir" autocomplete="off" />
+          <label class="field-label" for="inputReqDir">需求目录名 <span class="required-mark">*</span></label>
+          <input id="inputReqDir" class="input" placeholder="REQ-001-user-auth" required aria-required="true" aria-describedby="errReqDir" autocomplete="off" />
           <div id="errReqDir" class="field-error" role="alert"></div>
-          <label class="field-label mt-12" for="inputReqTitle">需求中文名称 <span class="required-mark">*</span></label>
-          <input id="inputReqTitle" class="input" placeholder="例如：用户鉴权与角色隔离改造" required aria-required="true" aria-describedby="errReqTitle" autocomplete="off" />
+
+          <label class="field-label mt-12" for="inputReqTitle">需求名称 <span class="required-mark">*</span></label>
+          <input id="inputReqTitle" class="input" placeholder="用户鉴权与角色隔离" required aria-required="true" aria-describedby="errReqTitle" autocomplete="off" />
           <div id="errReqTitle" class="field-error" role="alert"></div>
+
           <label class="checkbox-row mt-12">
             <input id="inputCreateBranch" type="checkbox" checked />
-            <span>同时创建并切换到独立分支 <code>feat/&lt;REQ_DIR&gt;</code></span>
+            <span>创建并切换分支 <code>feat/&lt;REQ_DIR&gt;</code></span>
           </label>
-          <label class="field-label mt-12" for="inputWorktreePath">可选：独立 Git Worktree 目录（留空则在当前仓库操作）</label>
-          <input id="inputWorktreePath" class="input" placeholder="例如：D:\worktrees\REQ-001-user-auth" aria-describedby="errWorktreePath" autocomplete="off" />
+
+          <label class="field-label mt-12" for="inputWorktreePath">Git Worktree 路径（可选）</label>
+          <input id="inputWorktreePath" class="input" placeholder="D:\worktrees\REQ-001-user-auth" aria-describedby="errWorktreePath" autocomplete="off" />
           <div id="errWorktreePath" class="field-error" role="alert"></div>
+
           <details id="newReqAdvancedDetails" class="advanced-details">
-            <summary>高级配置（模型与思考等级）</summary>
-            <p class="advanced-hint">留空沿用默认配置</p>
+            <summary>高级配置</summary>
             <div class="advanced-grid">
               <div class="advanced-field">
                 <label class="field-label" for="inputNewAgyModel">agy 模型</label>
-                <input id="inputNewAgyModel" class="input" list="agyModelSuggestions" placeholder="例如：gemini-4-neon" autocomplete="off" />
+                <input id="inputNewAgyModel" class="input" list="agyModelSuggestions" placeholder="默认" autocomplete="off" />
               </div>
               <div class="advanced-field">
                 <label class="field-label" for="inputNewAgyEffort">agy 思考等级</label>
                 <select id="inputNewAgyEffort" class="select">
-                  <option value="">默认/不指定</option>
+                  <option value="">默认</option>
                   <option value="low">low</option>
                   <option value="medium">medium</option>
                   <option value="high">high</option>
@@ -505,27 +503,27 @@
                 </select>
               </div>
               <div class="advanced-field">
-                <label class="field-label" for="inputNewDshProvider">dsh 模型通道</label>
+                <label class="field-label" for="inputNewDshProvider">dsh 通道</label>
                 <select id="inputNewDshProvider" class="select">
-                  <option value="">默认(compc)</option>
+                  <option value="">默认 (compc)</option>
                   <option value="compc">compc</option>
                   <option value="wb">wb</option>
                   <option value="__custom__">自定义</option>
                 </select>
-                <input id="inputNewDshProviderCustom" class="input provider-custom-input hidden" placeholder="输入通道名" autocomplete="off" />
+                <input id="inputNewDshProviderCustom" class="input provider-custom-input hidden" placeholder="通道名称" autocomplete="off" />
               </div>
               <div class="advanced-field">
                 <label class="field-label" for="inputNewDshModel">dsh 模型</label>
                 <select id="inputNewDshModel" class="select">
-                  <option value="">跟随通道默认</option>
-                  <option value="__custom__">自定义模型...</option>
+                  <option value="">通道默认</option>
+                  <option value="__custom__">自定义...</option>
                 </select>
-                <input id="inputNewDshModelCustom" class="input provider-custom-input hidden" placeholder="输入自定义模型 ID" autocomplete="off" />
+                <input id="inputNewDshModelCustom" class="input provider-custom-input hidden" placeholder="模型 ID" autocomplete="off" />
               </div>
               <div class="advanced-field">
                 <label class="field-label" for="inputNewDshEffort">dsh 思考等级</label>
                 <select id="inputNewDshEffort" class="select">
-                  <option value="">默认/不指定</option>
+                  <option value="">默认</option>
                   <option value="off">off</option>
                   <option value="low">low</option>
                   <option value="medium">medium</option>
@@ -535,7 +533,7 @@
               </div>
               <div class="advanced-field">
                 <label class="field-label" for="inputNewAgyTimeoutMinutes">agy 超时 (分钟)</label>
-                <input id="inputNewAgyTimeoutMinutes" type="number" class="input" value="20" min="1" max="120" title="单个 agy 会话的打印超时，默认 20 分钟" />
+                <input id="inputNewAgyTimeoutMinutes" type="number" class="input" value="20" min="1" max="120" />
               </div>
             </div>
           </details>
@@ -543,7 +541,7 @@
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-ghost" data-close="modalNewReq">取消</button>
-          <button id="btnConfirmNewReq" type="submit" class="btn btn-primary">创建并生成 00-context.md</button>
+          <button id="btnConfirmNewReq" type="submit" class="btn btn-primary">创建需求</button>
         </div>
       </form>
     </div>
@@ -554,45 +552,47 @@
     <div class="modal-backdrop" data-close="modalNewTask"></div>
     <div class="modal-dialog">
       <div class="modal-header">
-        <h3>新建子任务书 (tasks/Txx.md)</h3>
-        <button class="icon-btn" data-close="modalNewTask">✕</button>
+        <h3>新建任务</h3>
+        <button class="icon-btn" data-close="modalNewTask" aria-label="关闭">✕</button>
       </div>
       <div class="modal-body">
-        <label class="field-label">任务编号</label>
-        <input id="inputTaskId" class="input" placeholder="例如：T01" />
-        <label class="field-label mt-12">任务简述</label>
-        <input id="inputTaskTitle" class="input" placeholder="例如：实现登录接口鉴权校验" />
-        <label class="field-label mt-12">关联验收标准</label>
+        <label class="field-label" for="inputTaskId">任务编号</label>
+        <input id="inputTaskId" class="input" placeholder="T01" />
+
+        <label class="field-label mt-12" for="inputTaskTitle">任务简述</label>
+        <input id="inputTaskTitle" class="input" placeholder="实现登录接口鉴权校验" />
+
+        <label class="field-label mt-12" for="inputTaskAc">关联验收标准</label>
         <input id="inputTaskAc" class="input" value="AC-01" />
-        <label class="field-label mt-12">允许修改的文件白名单（每行或逗号分隔，用于越界审计）</label>
+
+        <label class="field-label mt-12" for="inputTaskAllowed">允许修改的文件</label>
         <textarea id="inputTaskAllowed" class="input textarea-sm" placeholder="src/auth/login.ts&#10;tests/auth/login.spec.ts"></textarea>
 
         <details id="newTaskModelDetails" class="advanced-details">
-          <summary>子任务专属模型配置（留空继承需求默认）</summary>
-          <p class="advanced-hint">仅填写需要覆盖的字段；全部留空时该子任务继承需求级默认配置，不会写入覆盖记录。</p>
+          <summary>模型配置（可选）</summary>
           <div class="advanced-grid">
             <div class="advanced-field">
-              <label class="field-label" for="inputTaskDshProvider">模型通道</label>
+              <label class="field-label" for="inputTaskDshProvider">dsh 通道</label>
               <select id="inputTaskDshProvider" class="select">
-                <option value="">继承需求默认</option>
+                <option value="">继承默认</option>
                 <option value="compc">compc</option>
                 <option value="wb">wb</option>
-                <option value="__custom__">自定义通道...</option>
+                <option value="__custom__">自定义...</option>
               </select>
-              <input id="inputTaskDshProviderCustom" class="input provider-custom-input hidden" placeholder="输入通道名" autocomplete="off" />
+              <input id="inputTaskDshProviderCustom" class="input provider-custom-input hidden" placeholder="通道名称" autocomplete="off" />
             </div>
             <div class="advanced-field">
               <label class="field-label" for="inputTaskDshModel">dsh 模型</label>
               <select id="inputTaskDshModel" class="select">
-                <option value="">继承需求默认</option>
-                <option value="__custom__">自定义模型...</option>
+                <option value="">继承默认</option>
+                <option value="__custom__">自定义...</option>
               </select>
-              <input id="inputTaskDshModelCustom" class="input provider-custom-input hidden" placeholder="输入自定义模型 ID" autocomplete="off" />
+              <input id="inputTaskDshModelCustom" class="input provider-custom-input hidden" placeholder="模型 ID" autocomplete="off" />
             </div>
             <div class="advanced-field">
               <label class="field-label" for="inputTaskDshEffort">dsh 思考等级</label>
               <select id="inputTaskDshEffort" class="select">
-                <option value="">继承需求默认</option>
+                <option value="">继承默认</option>
                 <option value="off">off</option>
                 <option value="low">low</option>
                 <option value="medium">medium</option>
@@ -605,7 +605,7 @@
       </div>
       <div class="modal-footer">
         <button class="btn btn-ghost" data-close="modalNewTask">取消</button>
-        <button id="btnConfirmNewTask" class="btn btn-primary">创建任务书</button>
+        <button id="btnConfirmNewTask" class="btn btn-primary">创建任务</button>
       </div>
     </div>
   </div>
@@ -615,35 +615,35 @@
     <div class="modal-backdrop" data-close="modalTaskModel"></div>
     <div class="modal-dialog">
       <div class="modal-header">
-        <h3 id="taskModelModalTitle">子任务模型配置</h3>
-        <button class="icon-btn" data-close="modalTaskModel">✕</button>
+        <h3 id="taskModelModalTitle">任务模型配置</h3>
+        <button class="icon-btn" data-close="modalTaskModel" aria-label="关闭">✕</button>
       </div>
       <div class="modal-body">
         <p id="taskModelDefaultHint" class="field-hint">需求默认：-</p>
-        <p id="taskModelRuntimeHint" class="field-hint hidden">流水线运行或重启恢复中，暂不可修改子任务模型配置。</p>
+        <p id="taskModelRuntimeHint" class="field-hint hidden">流水线运行中，暂不可修改配置。</p>
         <div class="advanced-grid task-model-form">
           <div class="advanced-field">
-            <label class="field-label" for="editTaskDshProvider">模型通道</label>
+            <label class="field-label" for="editTaskDshProvider">dsh 通道</label>
             <select id="editTaskDshProvider" class="select">
-              <option value="">继承需求默认</option>
+              <option value="">继承默认</option>
               <option value="compc">compc</option>
               <option value="wb">wb</option>
-              <option value="__custom__">自定义通道...</option>
+              <option value="__custom__">自定义...</option>
             </select>
-            <input id="editTaskDshProviderCustom" class="input provider-custom-input hidden" placeholder="输入通道名" autocomplete="off" />
+            <input id="editTaskDshProviderCustom" class="input provider-custom-input hidden" placeholder="通道名称" autocomplete="off" />
           </div>
           <div class="advanced-field">
             <label class="field-label" for="editTaskDshModel">dsh 模型</label>
             <select id="editTaskDshModel" class="select">
-              <option value="">继承需求默认</option>
-              <option value="__custom__">自定义模型...</option>
+              <option value="">继承默认</option>
+              <option value="__custom__">自定义...</option>
             </select>
-            <input id="editTaskDshModelCustom" class="input provider-custom-input hidden" placeholder="输入自定义模型 ID" autocomplete="off" />
+            <input id="editTaskDshModelCustom" class="input provider-custom-input hidden" placeholder="模型 ID" autocomplete="off" />
           </div>
           <div class="advanced-field">
             <label class="field-label" for="editTaskDshEffort">dsh 思考等级</label>
             <select id="editTaskDshEffort" class="select">
-              <option value="">继承需求默认</option>
+              <option value="">继承默认</option>
               <option value="off">off</option>
               <option value="low">low</option>
               <option value="medium">medium</option>
@@ -652,13 +652,12 @@
             </select>
           </div>
         </div>
-        <p class="field-hint">「清空覆盖」会恢复继承需求默认；保存时仅提交已填写的字段。</p>
       </div>
       <div class="modal-footer">
-        <button id="btnClearTaskModel" class="btn btn-ghost">清空覆盖（恢复继承）</button>
+        <button id="btnClearTaskModel" class="btn btn-ghost">恢复继承</button>
         <div class="control-spacer"></div>
         <button class="btn btn-ghost" data-close="modalTaskModel">取消</button>
-        <button id="btnSaveTaskModel" class="btn btn-primary">保存配置</button>
+        <button id="btnSaveTaskModel" class="btn btn-primary">保存</button>
       </div>
     </div>
   </div>
@@ -668,13 +667,12 @@
     <div class="modal-backdrop" data-close="modalFeedback"></div>
     <div class="modal-dialog">
       <div class="modal-header">
-        <h3 id="feedbackModalTitle">第 1 轮返工（续接会话）</h3>
-        <button class="icon-btn" data-close="modalFeedback">✕</button>
+        <h3 id="feedbackModalTitle">返工反馈</h3>
+        <button class="icon-btn" data-close="modalFeedback" aria-label="关闭">✕</button>
       </div>
       <div class="modal-body">
-        <p class="field-hint">将自动保存为 <code>runs/Txx-feedback-*.md</code> 并通过 <code>-FeedbackFile</code> + <code>-SessionId</code> 派发给 dsh，避免命令行引号断裂。</p>
-        <label class="field-label mt-12">精确报错日志与未通过的验收条目</label>
-        <textarea id="inputFeedbackText" class="input textarea-md" placeholder="粘贴测试报错信息、未通过的 AC 条目和期望修复方式..."></textarea>
+        <label class="field-label" for="inputFeedbackText">报错信息与修复要求</label>
+        <textarea id="inputFeedbackText" class="input textarea-md" placeholder="粘贴报错日志、未通过的验收项及修复要求"></textarea>
       </div>
       <div class="modal-footer">
         <button class="btn btn-ghost" data-close="modalFeedback">取消</button>
@@ -688,46 +686,43 @@
     <div class="modal-backdrop" data-close="modalProviders"></div>
     <div class="modal-dialog modal-lg">
       <div class="modal-header">
-        <h3>🔌 Agent Provider 适配器管理</h3>
-        <button class="icon-btn" data-close="modalProviders">✕</button>
+        <h3>适配器与通道</h3>
+        <button class="icon-btn" data-close="modalProviders" aria-label="关闭">✕</button>
       </div>
       <div class="modal-body">
         <div class="provider-modal-toolbar">
-          <span class="field-hint">内置支持 <code>agy</code>、<code>dsh</code>、<code>claude</code>、<code>codex</code>，可在此新增任意本地 CLI 适配器并在需求中按阶段切换。</span>
-          <button id="btnProbeAllProviders" class="btn btn-ghost btn-sm" type="button">↻ 探测全部连通性</button>
+          <span class="provider-section-title">CLI 适配器</span>
+          <button id="btnProbeAllProviders" class="btn btn-ghost btn-sm" type="button">检测连通性</button>
         </div>
         <div id="providerList" class="provider-list"></div>
 
         <div class="dsh-channels-section mt-16">
           <div class="dsh-channels-header">
-            <div>
-              <strong>🛠 dsh 内置通道配置（compc / wb / 自定义通道）</strong>
-              <div class="field-hint" style="margin-top:2px">配置各通道的 API Key、接口地址与可用模型；保存后自动注入 dsh 运行环境。</div>
-            </div>
-            <button id="btnRefreshDshChannels" class="btn btn-ghost btn-sm" type="button">↻ 刷新状态与模型</button>
+            <span class="provider-section-title">dsh 通道配置</span>
+            <button id="btnRefreshDshChannels" class="btn btn-ghost btn-sm" type="button">刷新状态</button>
           </div>
           <div id="dshChannelList" class="dsh-channel-list mt-12"></div>
 
           <details id="addDshChannelDetails" class="mt-12">
-            <summary class="field-label" style="cursor:pointer">+ 新增 dsh 通道</summary>
+            <summary class="field-label details-summary-link">+ 新增 dsh 通道</summary>
             <div class="custom-provider-form dsh-new-channel-form mt-12">
               <div class="form-row-2">
                 <div>
-                  <label class="field-label">Provider ID（通道标识）</label>
+                  <label class="field-label" for="inputNewChannelName">通道 ID</label>
                   <input id="inputNewChannelName" class="input" placeholder="acme-gateway" />
                 </div>
                 <div>
-                  <label class="field-label">显示名称</label>
-                  <input id="inputNewChannelDisplayName" class="input" placeholder="例如 DeepSeek 官方 / 中转站" />
+                  <label class="field-label" for="inputNewChannelDisplayName">显示名称</label>
+                  <input id="inputNewChannelDisplayName" class="input" placeholder="DeepSeek API" />
                 </div>
               </div>
               <div class="form-row-2 mt-12">
                 <div>
-                  <label class="field-label">API 地址 (baseURL)</label>
+                  <label class="field-label" for="inputNewChannelBaseUrl">API 地址</label>
                   <input id="inputNewChannelBaseUrl" class="input" placeholder="https://gateway.example/v1" />
                 </div>
                 <div>
-                  <label class="field-label">API 协议</label>
+                  <label class="field-label" for="inputNewChannelProtocol">API 协议</label>
                   <select id="inputNewChannelProtocol" class="select">
                     <option value="openai-chat">OpenAI Chat Completions</option>
                     <option value="openai-responses">OpenAI Responses</option>
@@ -738,60 +733,60 @@
               </div>
               <div class="form-row-2 mt-12">
                 <div>
-                  <label class="field-label">API 密钥</label>
+                  <label class="field-label" for="inputNewChannelApiKey">API 密钥</label>
                   <div class="dsh-key-input-wrap">
-                    <input id="inputNewChannelApiKey" type="password" class="input" placeholder="输入 API 密钥" autocomplete="off" />
-                    <button id="btnToggleNewChannelKey" class="btn btn-ghost btn-sm" type="button" title="显示/隐藏">👁</button>
+                    <input id="inputNewChannelApiKey" type="password" class="input" placeholder="输入密钥" autocomplete="off" />
+                    <button id="btnToggleNewChannelKey" class="btn btn-ghost btn-sm" type="button" title="显示或隐藏密钥">显示</button>
                   </div>
                 </div>
                 <div>
-                  <label class="field-label">环境变量名（可选）</label>
-                  <input id="inputNewChannelApiKeyEnv" class="input" placeholder="默认按 ID 生成，如 ACME_GATEWAY_API_KEY" />
+                  <label class="field-label" for="inputNewChannelApiKeyEnv">环境变量名（可选）</label>
+                  <input id="inputNewChannelApiKeyEnv" class="input" placeholder="ACME_GATEWAY_API_KEY" />
                 </div>
               </div>
               <div class="dsh-model-catalog-head mt-12">
-                <label class="field-label" style="margin:0">模型目录（可点击下方获取的模型加入，或手动逗号分隔填写）</label>
-                <button id="btnProbeNewChannelModels" class="btn btn-ghost btn-sm" type="button">↻ 获取可用模型</button>
+                <label class="field-label" for="inputNewChannelModels">模型目录</label>
+                <button id="btnProbeNewChannelModels" class="btn btn-ghost btn-sm" type="button">获取模型</button>
               </div>
-              <div id="newChannelProbedModels" class="dsh-model-chips empty">点击「↻ 获取可用模型」从接口拉取，或直接在下方输入模型 ID</div>
+              <div id="newChannelProbedModels" class="dsh-model-chips empty">暂无已拉取模型</div>
               <input id="inputNewChannelModels" class="input mt-8" placeholder="deepseek-chat, deepseek-reasoner" />
-              <div class="mt-12" style="display:flex;justify-content:flex-end;">
-                <button id="btnAddDshChannel" class="btn btn-primary btn-sm" type="button">保存新增通道</button>
+              <div class="mt-12 flex-end">
+                <button id="btnAddDshChannel" class="btn btn-primary btn-sm" type="button">保存通道</button>
               </div>
             </div>
           </details>
         </div>
 
         <details id="addCustomProviderDetails" class="mt-16">
-          <summary class="field-label" style="cursor:pointer">+ 注册自定义 CLI 适配器</summary>
+          <summary class="field-label details-summary-link">+ 注册自定义 CLI 适配器</summary>
           <div class="custom-provider-form mt-12">
             <div class="form-row-2">
               <div>
-                <label class="field-label">适配器 ID（如 opencode / gemini-cli）</label>
+                <label class="field-label" for="inputCustomProviderId">适配器 ID</label>
                 <input id="inputCustomProviderId" class="input" placeholder="opencode" />
               </div>
               <div>
-                <label class="field-label">展示名称</label>
+                <label class="field-label" for="inputCustomProviderName">显示名称</label>
                 <input id="inputCustomProviderName" class="input" placeholder="OpenCode CLI" />
               </div>
             </div>
             <div class="form-row-2 mt-12">
               <div>
-                <label class="field-label">可执行命令或绝对路径</label>
-                <input id="inputCustomProviderCmd" class="input" placeholder="opencode 或 C:\path\to\cli.exe" />
+                <label class="field-label" for="inputCustomProviderCmd">可执行命令</label>
+                <input id="inputCustomProviderCmd" class="input" placeholder="opencode 或绝对路径" />
               </div>
               <div>
-                <label class="field-label">输出格式</label>
+                <label class="field-label" for="inputCustomProviderFormat">输出格式</label>
                 <select id="inputCustomProviderFormat" class="select">
                   <option value="text">纯文本 (text)</option>
                   <option value="jsonl">结构化流 (jsonl)</option>
                 </select>
               </div>
             </div>
-            <label class="field-label mt-12">参数模板（空格分隔，支持 {{prompt}} / {{model}} / {{effort}} / {{mode}} / {{sessionId}}）</label>
+            <label class="field-label mt-12" for="inputCustomProviderArgs">参数模板</label>
             <input id="inputCustomProviderArgs" class="input" value="run --model {{model}} {{prompt}}" />
-            <div class="mt-12" style="display:flex;justify-content:flex-end;">
-              <button id="btnAddCustomProvider" class="btn btn-primary btn-sm" type="button">保存并注册</button>
+            <div class="mt-12 flex-end">
+              <button id="btnAddCustomProvider" class="btn btn-primary btn-sm" type="button">注册适配器</button>
             </div>
           </div>
         </details>

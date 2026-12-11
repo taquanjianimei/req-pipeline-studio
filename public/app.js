@@ -109,7 +109,7 @@ async function loadHealth(refresh = false) {
     if (h.pid) state.serverInstance = { ...state.serverInstance, pid: Number(h.pid) || 0 };
     const channels = h.channels || h.dsh?.channels || {};
     const channelSummary = Object.entries(channels)
-      .map(([name, ch]) => `${name}${ch?.reachable ? '✓' : '·'}`)
+      .map(([name, ch]) => `${name}${ch?.reachable ? '✓' : '-'}`)
       .join(' ');
     const channelTooltip = Object.entries(channels)
       .map(([name, ch]) => `${name}: ${ch?.reachable ? '在线' : '离线'} (${ch?.endpoint || '-'})`)
@@ -225,7 +225,7 @@ function renderReqSkeleton() {
   $('reqList').innerHTML = `
     <div class="req-skeleton"></div>
     <div class="req-skeleton"></div>
-    <div class="req-loading-hint"><span class="spinner"></span>正在加载需求看板...</div>
+    <div class="req-loading-hint"><span class="spinner"></span>加载中...</div>
   `;
 }
 
@@ -233,7 +233,7 @@ function renderReqListError(message, retry) {
   const listEl = $('reqList');
   listEl.innerHTML = `
     <div class="req-error-box">
-      <div class="req-error-title">需求看板加载失败</div>
+      <div class="req-error-title">需求列表加载失败</div>
       <div class="req-error-msg">${escapeHtml(message)}</div>
       <button type="button" class="btn btn-secondary btn-sm" data-retry-reqs>重试</button>
     </div>
@@ -245,7 +245,7 @@ function setRefreshLoading(loading) {
   const btn = $('btnRefreshAll');
   btn.disabled = loading;
   btn.classList.toggle('is-loading', loading);
-  btn.innerHTML = loading ? '<span class="spinner"></span>刷新中...' : '↻ 刷新';
+  btn.innerHTML = loading ? '<span class="spinner"></span>刷新中...' : '刷新';
 }
 
 async function installDesktopShortcut() {
@@ -273,7 +273,7 @@ async function installDesktopShortcut() {
 function renderReqList() {
   const listEl = $('reqList');
   if (state.requirements.length === 0) {
-    listEl.innerHTML = `<div class="empty-hint">当前仓库暂无需求<br/>点击右上角「+ 新建需求」开始</div>`;
+    listEl.innerHTML = `<div class="empty-hint">暂无需求</div>`;
     return;
   }
   listEl.innerHTML = state.requirements
@@ -351,7 +351,7 @@ function renderWorkbenchHeader() {
     : `PRD 未就绪 (${d.prdGate.status || 'DRAFT'})`;
 
   const nextStatus = d.prdGate.status === 'READY' ? 'DRAFT' : 'READY';
-  $('btnTogglePrd').textContent = nextStatus === 'READY' ? '✅ 标记 PRD 为 READY' : '↩ 退回 PRD 为 DRAFT';
+  $('btnTogglePrd').textContent = nextStatus === 'READY' ? '标记 READY' : '退回 DRAFT';
 
   // Stepper states
   const steps = $('reqStepper').querySelectorAll('.step');
@@ -397,7 +397,7 @@ function renderDocTree() {
     const items = evidence.results.map((item) => `
     <details class="verify-evidence-item ${item.passed ? 'pass' : 'fail'}">
       <summary>
-        <span class="ve-name">${escapeHtml(item.taskId)} · ${escapeHtml(item.name)}</span>
+        <span class="ve-name">${escapeHtml(item.taskId)} / ${escapeHtml(item.name)}</span>
         <span class="ve-code">${item.timedOut ? '超时' : `exit ${escapeHtml(String(item.exitCode))}`}</span>
         <span class="ve-duration">${item.durationMs >= 1000 ? `${(item.durationMs / 1000).toFixed(1)}s` : `${item.durationMs}ms`}</span>
       </summary>
@@ -407,19 +407,19 @@ function renderDocTree() {
     </details>
   `).join('');
     html += `<div class="doc-group-title">客观验收证据（${statusLabel}）</div>`;
-    html += `<div class="verify-evidence">${items || '<div class="empty-hint" style="padding:6px">本轮未配置 verify 命令</div>'}</div>`;
+    html += `<div class="verify-evidence">${items || '<div class="empty-hint">未配置验收命令</div>'}</div>`;
   }
 
   html += `<div class="doc-group-title">子任务书 (${d.tasks.length})</div>`;
   if (d.tasks.length === 0) {
-    html += `<div class="empty-hint" style="padding:6px">暂无任务书</div>`;
+    html += `<div class="empty-hint">暂无任务</div>`;
   } else {
     html += d.tasks.map((t) => makeNode(t.relPath, t.taskId + '.md', true)).join('');
   }
 
   html += `<div class="doc-group-title">执行报告与反馈 (${d.reports.length})</div>`;
   if (d.reports.length === 0) {
-    html += `<div class="empty-hint" style="padding:6px">暂无报告</div>`;
+    html += `<div class="empty-hint">暂无报告</div>`;
   } else {
     html += d.reports.map((r) => makeNode(r.relPath, r.name, true)).join('');
   }
@@ -537,11 +537,11 @@ function renderTaskCards() {
   const container = $('taskCards');
   if (!d.tasks.length) {
     if ($('taskCardsSummary')) $('taskCardsSummary').textContent = '0 个任务';
-    container.innerHTML = `<div class="empty-hint">暂无子任务书。可点击「复制触发口令」让 agy 自动拆解，或点击上方「+ 新建任务书」手动创建。</div>`;
+    container.innerHTML = `<div class="empty-hint">暂无子任务</div>`;
     return;
   }
   const passedCount = d.tasks.filter((t) => d.sessions?.[t.taskId]?.ok).length;
-  if ($('taskCardsSummary')) $('taskCardsSummary').textContent = `${d.tasks.length} 个任务 · ${passedCount} 通过`;
+  if ($('taskCardsSummary')) $('taskCardsSummary').textContent = `${d.tasks.length} 个任务，${passedCount} 个通过`;
 
   const pipelineRunning = (state.pipeline?.status === 'running' || state.pipeline?.status === 'RESTARTING')
     && (state.pipeline.reqDir || state.activeReqDir) === state.activeReqDir;
@@ -564,17 +564,17 @@ function renderTaskCards() {
       const effective = t.effectiveDsh || {};
       const provider = effective.provider || 'compc';
       const model = effective.model || '-';
-      const effort = effective.dshEffort ? ` · effort ${escapeHtml(effective.dshEffort)}` : '';
+      const effort = effective.dshEffort ? ` (${escapeHtml(effective.dshEffort)})` : '';
       const repairCount = Number(s?.consecutive_repair_count) || 0;
       const repairExhausted = s?.repair_exhausted === true;
       const failureCategory = s?.last_failure_category || '';
       const healBadge = repairExhausted
-        ? `<span class="badge badge-heal-exhausted">⚠ 自愈已熔断 (${MAX_SELF_HEAL_REPAIRS}/${MAX_SELF_HEAL_REPAIRS})</span>`
+        ? `<span class="badge badge-heal-exhausted">自愈熔断 (${MAX_SELF_HEAL_REPAIRS}/${MAX_SELF_HEAL_REPAIRS})</span>`
         : repairCount > 0
           ? `<span class="badge badge-heal">自愈: ${Math.min(repairCount, MAX_SELF_HEAL_REPAIRS)}/${MAX_SELF_HEAL_REPAIRS}</span>`
           : '';
       const healNotice = failureCategory
-        ? `<div class="task-heal ${repairExhausted ? 'is-exhausted' : ''}">${repairExhausted ? '⚠ 自愈已熔断' : '自愈诊断'} · 最近失败分类: ${escapeHtml(failureCategory)}</div>`
+        ? `<div class="task-heal ${repairExhausted ? 'is-exhausted' : ''}">${repairExhausted ? '自愈已熔断' : '自愈诊断'}，失败分类：${escapeHtml(failureCategory)}</div>`
         : '';
 
       const sessId = s?.session_id || '';
@@ -602,12 +602,12 @@ function renderTaskCards() {
           ${healNotice}
           ${sessId ? `<div class="task-files">Session: ${escapeHtml(sessId)}</div>` : ''}
           ${changed.length ? `<div class="task-files">改动: ${escapeHtml(changed.join(', '))}</div>` : ''}
-          ${oos.length ? `<div class="task-warn">⚠ 越界文件告警: ${escapeHtml(oos.join(', '))}</div>` : ''}
+          ${oos.length ? `<div class="task-warn">越界文件：${escapeHtml(oos.join(', '))}</div>` : ''}
           <div class="task-actions">
-            <button class="btn btn-primary btn-sm" data-act="run-fresh" data-task="${escapeHtml(t.taskId)}">▶ ${attempts ? '新会话重跑' : '首次执行'}</button>
-            ${sessId ? `<button class="btn btn-secondary btn-sm" data-act="run-resume" data-task="${escapeHtml(t.taskId)}" data-session="${escapeHtml(sessId)}">🔁 返工续接</button>` : ''}
-            <button class="btn btn-ghost btn-sm" data-act="config-task-model" data-task="${escapeHtml(t.taskId)}" ${modelLocked ? 'disabled title="流水线运行或重启恢复中，暂不可修改子任务模型"' : ''}>⚙ 模型</button>
-            <button class="btn btn-ghost btn-sm" data-act="edit-task" data-path="${escapeHtml(t.relPath)}">编辑任务书</button>
+            <button class="btn btn-primary btn-sm" data-act="run-fresh" data-task="${escapeHtml(t.taskId)}">${attempts ? '重跑' : '执行'}</button>
+            ${sessId ? `<button class="btn btn-secondary btn-sm" data-act="run-resume" data-task="${escapeHtml(t.taskId)}" data-session="${escapeHtml(sessId)}">返工</button>` : ''}
+            <button class="btn btn-ghost btn-sm" data-act="config-task-model" data-task="${escapeHtml(t.taskId)}" ${modelLocked ? 'disabled title="流水线运行中，暂不可修改"' : ''}>模型</button>
+            <button class="btn btn-ghost btn-sm" data-act="edit-task" data-path="${escapeHtml(t.relPath)}">编辑</button>
           </div>
         </div>
       `;
@@ -1426,10 +1426,10 @@ function renderSelfHealSnapshots() {
     const when = s.createdAt ? new Date(s.createdAt).toLocaleString() : '-';
     const dirty = Number(s.preExistingDirty || 0);
     const untracked = Number(s.preExistingUntracked || 0);
-    const truncated = s.truncated ? ' · 超出上限未全量备份' : '';
+    const truncated = s.truncated ? '，超出上限未全量备份' : '';
     return `<div class="pipeline-snapshot-row">
       <span class="pipeline-snapshot-id" title="${escapeHtml(String(s.snapshotId || ''))}">${escapeHtml(String(s.snapshotId || '-'))}</span>
-      <span class="pipeline-snapshot-meta">${escapeHtml(when)} · 已修改 ${dirty} · 未跟踪 ${untracked}${truncated}</span>
+      <span class="pipeline-snapshot-meta">${escapeHtml(when)}，修改 ${dirty}，未跟踪 ${untracked}${truncated}</span>
       <button type="button" class="btn btn-ghost btn-sm" data-rollback-snapshot="${escapeHtml(String(s.snapshotId || ''))}">回滚</button>
     </div>`;
   }).join('');
@@ -2029,7 +2029,7 @@ function renderGitTab() {
 
 /* ==================== 日志全屏（实时日志流 / 历史运行日志） ==================== */
 
-const FULLSCREEN_BUTTON_LABELS = { enter: '⛶ 全屏', exit: '✕ 退出全屏' };
+const FULLSCREEN_BUTTON_LABELS = { enter: '全屏', exit: '退出全屏' };
 
 function setFullscreenButtonState(buttonId, active) {
   const btn = $(buttonId);
@@ -2627,7 +2627,7 @@ function renderProvidersModalList() {
       p.capabilities?.supportsEffort ? '思考等级' : '',
       p.capabilities?.supportsPermissions ? '权限控制' : '',
       p.capabilities?.streamFormat ? `流:${p.capabilities.streamFormat}` : '',
-    ].filter(Boolean).join(' · ');
+    ].filter(Boolean).join(' / ');
     const delBtn = p.builtin
       ? ''
       : `<button class="btn btn-ghost btn-sm" data-del-provider="${escapeHtml(p.id)}" type="button">删除</button>`;
@@ -2920,23 +2920,23 @@ function renderDshChannelsList() {
             <label class="field-label">API 密钥</label>
             <div class="dsh-key-input-wrap">
               <input class="input" type="password" data-field="apiKey" value="" placeholder="${escapeHtml(keyPlaceholder)}" autocomplete="off" />
-              <button class="btn btn-ghost btn-sm" type="button" data-toggle-key title="显示/隐藏">👁</button>
+              <button class="btn btn-ghost btn-sm" type="button" data-toggle-key title="显示或隐藏密钥">显示</button>
               ${ch.apiKeySource === 'panel' ? '<button class="btn btn-ghost btn-sm" type="button" data-clear-key title="清除已保存密钥">清空密钥</button>' : ''}
             </div>
           </div>
           <div class="dsh-channel-field dsh-channel-field-full">
             <div class="dsh-model-catalog-head">
-              <label class="field-label" style="margin:0">模型目录（逗号分隔，首项为默认模型）</label>
-              <button class="btn btn-ghost btn-sm" type="button" data-probe-models="${escapeHtml(name)}">↻ 获取可用模型</button>
+              <label class="field-label">模型目录</label>
+              <button class="btn btn-ghost btn-sm" type="button" data-probe-models="${escapeHtml(name)}">获取模型</button>
             </div>
-            <div class="dsh-model-chips ${mInfo.models?.length ? '' : 'empty'}" data-chips-for="${escapeHtml(name)}">${mInfo.models?.length ? '' : '点击「↻ 获取可用模型」拉取可用模型'}</div>
+            <div class="dsh-model-chips ${mInfo.models?.length ? '' : 'empty'}" data-chips-for="${escapeHtml(name)}">${mInfo.models?.length ? '' : '暂无已拉取模型'}</div>
             <input class="input mt-8" data-field="models" value="${escapeHtml(modelsText)}" placeholder="DeepSeek-V4.1-Flash" />
           </div>
         </div>
         <div class="dsh-channel-foot">
           <span class="dsh-channel-status">${escapeHtml(remoteHint)}</span>
           <div class="collapsible-actions">
-            <button class="btn btn-primary btn-sm" type="button" data-save-channel="${escapeHtml(name)}">💾 保存配置</button>
+            <button class="btn btn-primary btn-sm" type="button" data-save-channel="${escapeHtml(name)}">保存</button>
           </div>
         </div>
       </div>`;
@@ -3188,7 +3188,7 @@ function setOverviewCollapsed(collapsed) {
   const btn = $('btnToggleOverview');
   if (wb) wb.classList.toggle('overview-collapsed', collapsed);
   if (btn) {
-    btn.textContent = collapsed ? '▸ 展开概览' : '▾ 收起概览';
+    btn.textContent = collapsed ? '展开概览' : '收起概览';
     btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
   }
   try {
@@ -3207,7 +3207,7 @@ function updateRunnerConfigSummary() {
   const hard = $('runHardTimeout')?.value || DEFAULT_HARD_TIMEOUT_SECONDS;
   const agyMin = $('runAgyTimeoutMinutes')?.value || DEFAULT_AGY_TIMEOUT_MINUTES;
   const parallel = $('runMaxParallelTasks')?.value || '1';
-  el.textContent = `${provider} / ${model} · dsh ${idle}s/${hard}s · agy ${agyMin}m · 并行 ${parallel}`;
+  el.textContent = `${provider} / ${model}，dsh ${idle}s/${hard}s，agy ${agyMin}m，并行 ${parallel}`;
 }
 
 function bindCollapsiblePanels() {
